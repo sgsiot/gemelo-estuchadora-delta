@@ -1,0 +1,101 @@
+TYPE "UDT_Prod"
+VERSION : 0.1
+// Estuche simulado (verdad del gemelo). St: 0 libre, 1 en cinta, 2 cogido por el robot
+   STRUCT
+      St : Int;
+      Id : DInt;
+      X : Real;
+      Y : Real;
+      Z : Real;
+      Rot : Real;
+   END_STRUCT;
+
+END_TYPE
+
+TYPE "UDT_Det"
+VERSION : 0.1
+// Objeto detectado por la camara, en mm/grados respecto al centro de la imagen
+   STRUCT
+      X : Real;
+      Y : Real;
+      Rot : Real;
+      Score : Real;
+   END_STRUCT;
+
+END_TYPE
+
+TYPE "UDT_Trk"
+VERSION : 0.1
+// Entrada de la cola de seguimiento. St: 0 libre, 1 esperando, 2 asignado al robot
+   STRUCT
+      St : Int;
+      X0 : LReal;
+      Y : Real;
+      Rot : Real;
+      Enc0 : LReal;
+   END_STRUCT;
+
+END_TYPE
+
+TYPE "UDT_Caja"
+VERSION : 0.1
+   STRUCT
+      Activa : Bool;
+      Id : DInt;
+      X : Real;
+      N : Int;
+   END_STRUCT;
+
+END_TYPE
+
+TYPE "UDT_Mov"
+VERSION : 0.1
+// Movimiento "gate": X con velocidad inicial V0 y final V1 (seguimiento de cinta)
+   STRUCT
+      X0 : Real;
+      Y0 : Real;
+      Z0 : Real;
+      R0 : Real;
+      X1 : Real;
+      Y1 : Real;
+      Z1 : Real;
+      R1 : Real;
+      V0 : Real;
+      V1 : Real;
+      Dur : Real;
+      H : Real;
+      El : Real;
+      Activo : Bool;
+   END_STRUCT;
+
+END_TYPE
+
+TYPE "UDT_Pend"
+VERSION : 0.1
+// Captura de la camara emulada pendiente de entregar (latencia)
+   STRUCT
+      Usada : Bool;
+      Due : Real;
+      Trig : DInt;
+      Cnt : Int;
+      Obj : Array[0..7] of "UDT_Det";
+   END_STRUCT;
+
+END_TYPE
+
+TYPE "UDT_Kpi"
+VERSION : 0.1
+   STRUCT
+      Cogidos : DInt;
+      Perdidos : DInt;
+      FalloVacio : DInt;
+      CogidaVacia : DInt;
+      CajasHechas : DInt;
+      Ppm : Int;
+      Eficiencia : Real;
+      FueraVentana : DInt;
+      Duplicados : DInt;
+      CicloMs : Real;
+   END_STRUCT;
+
+END_TYPE

@@ -1,0 +1,263 @@
+FUNCTION "FC_Cinta" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Cinta de entrada + encoder + generador de estuches (simulacion de la planta)
+   VAR_INPUT
+      dtS : Real;
+   END_VAR
+   VAR_TEMP
+      dx : Real;
+      i : Int;
+      libre : Int;
+      r : Real;
+   END_VAR
+   VAR CONSTANT
+      XSPAWN : Real := -1450.0;
+      XEND : Real := 850.0;
+      BELTY : Real := -250.0;
+   END_VAR
+
+BEGIN
+	IF "DB_Est".CintaMarcha THEN
+	    #dx := "DB_Par".VelCinta * #dtS;
+	ELSE
+	    #dx := 0.0;
+	END_IF;
+	"DB_Est".EncMm := "DB_Est".EncMm + #dx;
+	#libre := -1;
+	FOR #i := 0 TO 23 DO
+	    IF "DB_Est".Prod[#i].St = 1 THEN
+	        "DB_Est".Prod[#i].X := "DB_Est".Prod[#i].X + #dx;
+	        IF "DB_Est".Prod[#i].X > #XEND THEN          // cae al contenedor de rechazo
+	            "DB_Est".Prod[#i].St := 0;
+	            "DB_Est".Kpi.Perdidos := "DB_Est".Kpi.Perdidos + 1;
+	        END_IF;
+	    END_IF;
+	    IF "DB_Est".Prod[#i].St = 0 AND #libre < 0 THEN
+	        #libre := #i;
+	    END_IF;
+	END_FOR;
+	IF "DB_Est".CintaMarcha AND "DB_Est".EncMm >= "DB_Est".SigAparicion THEN
+	    IF #libre >= 0 THEN
+	        "DB_Est".Prod[#libre].St := 1;
+	        "DB_Est".Prod[#libre].Id := "DB_Est".SigId;
+	        "DB_Est".SigId := "DB_Est".SigId + 1;
+	        "DB_Est".Prod[#libre].X := #XSPAWN + LREAL_TO_REAL("DB_Est".EncMm - "DB_Est".SigAparicion);
+	        #r := "FC_Rnd"("DB_Est".Rng);
+	        "DB_Est".Prod[#libre].Y := #BELTY + (#r * 2.0 - 1.0) * "DB_Par".DispY;
+	        "DB_Est".Prod[#libre].Z := 0.0;
+	        #r := "FC_Rnd"("DB_Est".Rng);
+	        "DB_Est".Prod[#libre].Rot := (#r * 2.0 - 1.0) * "DB_Par".DispRot;
+	    END_IF;
+	    #r := "FC_Rnd"("DB_Est".Rng);
+	    "DB_Est".SigAparicion := "DB_Est".EncMm + "DB_Par".PasoMin + #r * ("DB_Par".PasoMax - "DB_Par".PasoMin);
+	END_IF;
+END_FUNCTION
+
+FUNCTION "FC_Camara" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Disparo cada PasoDisparo mm con encoder latcheado. Si FuenteVision = 0 el PLC hace de camara:
+// mira la "verdad" en el instante del disparo y escribe el resultado en DB300 tras LatenciaMs.
+   VAR_INPUT
+      dtS : Real;
+   END_VAR
+   VAR_TEMP
+      i : Int;
+      k : Int;
+      n : Int;
+      slot : Int;
+      r : Real;
+      dxc : Real;
+      okObj : Bool;
+   END_VAR
+   VAR CONSTANT
+      BELTY : Real := -250.0;
+      PRODL : Real := 150.0;
+   END_VAR
+
+BEGIN
+	IF "DB_Est".Flash > 0.0 THEN
+	    "DB_Est".Flash := "DB_Est".Flash - #dtS;
+	END_IF;
+	"DB_VisionIF".Latido := "DB_VisionIF".Latido + 1;
+	
+	IF "DB_Est".CintaMarcha AND "DB_Est".EncMm - "DB_Est".UltDisparo >= "DB_Par".PasoDisparo THEN
+	    "DB_Est".UltDisparo := "DB_Est".UltDisparo + "DB_Par".PasoDisparo;
+	    "DB_Est".TrigId := "DB_Est".TrigId + 1;
+	    "DB_Est".TrigRing["DB_Est".TrigId MOD 16] := "DB_Est".EncMm;
+	    "DB_VisionIF".TrigEncCnt := LREAL_TO_DINT("DB_Est".EncMm * 20.0);   // 0,05 mm/cuenta
+	    "DB_VisionIF".TrigId := "DB_Est".TrigId;
+	    "DB_Est".Flash := 0.06;
+	    "DB_Est".EsperaRes := TRUE;
+	    "DB_Est".EsperaT := 0.0;
+	    IF "DB_Par".FuenteVision = 0 THEN
+	        #slot := -1;
+	        FOR #k := 0 TO 3 DO
+	            IF NOT "DB_Est".Pend[#k].Usada AND #slot < 0 THEN
+	                #slot := #k;
+	            END_IF;
+	        END_FOR;
+	        IF #slot >= 0 THEN
+	            #n := 0;
+	            FOR #i := 0 TO 23 DO
+	                IF "DB_Est".Prod[#i].St = 1 THEN
+	                    #dxc := "DB_Est".Prod[#i].X - "DB_Par".CamX;
+	                    #okObj := ABS(#dxc) <= "DB_Par".CamFovX / 2.0 - #PRODL / 2.0
+	                              AND ABS("DB_Est".Prod[#i].Y - #BELTY) <= "DB_Par".CamFovY / 2.0;
+	                    IF #okObj THEN
+	                        #r := "FC_Rnd"("DB_Est".Rng);
+	                        IF #r * 100.0 >= "DB_Par".PctNoDetecta AND #n < 8 THEN
+	                            #r := "FC_Rnd"("DB_Est".Rng);
+	                            "DB_Est".Pend[#slot].Obj[#n].X := #dxc + (#r * 2.0 - 1.0) * "DB_Par".RuidoCam;
+	                            #r := "FC_Rnd"("DB_Est".Rng);
+	                            "DB_Est".Pend[#slot].Obj[#n].Y := "DB_Est".Prod[#i].Y - #BELTY + (#r * 2.0 - 1.0) * "DB_Par".RuidoCam;
+	                            #r := "FC_Rnd"("DB_Est".Rng);
+	                            "DB_Est".Pend[#slot].Obj[#n].Rot := "DB_Est".Prod[#i].Rot + (#r * 2.0 - 1.0) * 0.5;
+	                            "DB_Est".Pend[#slot].Obj[#n].Score := 0.97;
+	                            #n := #n + 1;
+	                        END_IF;
+	                    END_IF;
+	                END_IF;
+	            END_FOR;
+	            "DB_Est".Pend[#slot].Usada := TRUE;
+	            "DB_Est".Pend[#slot].Due := "DB_Par".LatenciaMs / 1000.0;
+	            "DB_Est".Pend[#slot].Trig := "DB_Est".TrigId;
+	            "DB_Est".Pend[#slot].Cnt := #n;
+	        END_IF;
+	    END_IF;
+	END_IF;
+	
+	IF "DB_Est".EsperaRes THEN
+	    "DB_Est".EsperaT := "DB_Est".EsperaT + #dtS;
+	    IF "DB_Est".EsperaT * 1000.0 > "DB_Par".TimeoutVisionMs THEN
+	        "DB_Est".Alarma[6] := TRUE;
+	    END_IF;
+	END_IF;
+	
+	// entrega de resultados por orden de disparo (la "camara" escribe el DB300)
+	FOR #k := 0 TO 3 DO
+	    IF "DB_Est".Pend[#k].Usada THEN
+	        "DB_Est".Pend[#k].Due := "DB_Est".Pend[#k].Due - #dtS;
+	    END_IF;
+	END_FOR;
+	REPEAT
+	    #slot := -1;
+	    FOR #k := 0 TO 3 DO
+	        IF "DB_Est".Pend[#k].Usada AND "DB_Est".Pend[#k].Due <= 0.0 THEN
+	            IF #slot < 0 THEN
+	                #slot := #k;
+	            ELSIF "DB_Est".Pend[#k].Trig < "DB_Est".Pend[#slot].Trig THEN
+	                #slot := #k;
+	            END_IF;
+	        END_IF;
+	    END_FOR;
+	    IF #slot >= 0 THEN
+	        "DB_VisionIF".ResTrigId := "DB_Est".Pend[#slot].Trig;
+	        "DB_VisionIF".Cnt := "DB_Est".Pend[#slot].Cnt;
+	        FOR #i := 0 TO 7 DO
+	            IF #i < "DB_Est".Pend[#slot].Cnt THEN
+	                "DB_VisionIF".Obj[#i] := "DB_Est".Pend[#slot].Obj[#i];
+	            ELSE
+	                "DB_VisionIF".Obj[#i].X := 0.0;
+	                "DB_VisionIF".Obj[#i].Y := 0.0;
+	                "DB_VisionIF".Obj[#i].Rot := 0.0;
+	                "DB_VisionIF".Obj[#i].Score := 0.0;
+	            END_IF;
+	        END_FOR;
+	        "DB_VisionIF".ResSeq := "DB_VisionIF".ResSeq + 1;
+	        "DB_Est".Pend[#slot].Usada := FALSE;
+	        // un solo resultado por ciclo: FC_Seguimiento lo consume antes del siguiente
+	        EXIT;
+	    END_IF;
+	UNTIL #slot < 0
+	END_REPEAT;
+END_FUNCTION
+
+FUNCTION "FC_Cajas" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Cinta de cajas a impulsos: cuando la caja del puesto esta llena (o no hay), avanza PasoCaja.
+   VAR_INPUT
+      dtS : Real;
+      Marcha : Bool;
+   END_VAR
+   VAR_TEMP
+      i : Int;
+      c : Int;
+      lleno : Int;
+      dx : Real;
+      hayAguasArriba : Bool;
+      hayHueco : Bool;
+      ocupado : Bool;
+      pasos : DInt;
+   END_VAR
+
+BEGIN
+	#lleno := "DB_Par".Columnas * "DB_Par".Capas;
+	#hayAguasArriba := FALSE;
+	#hayHueco := FALSE;
+	FOR #i := 0 TO 5 DO
+	    IF "DB_Est".Caja[#i].Activa AND "DB_Est".Caja[#i].X < -1.0 THEN
+	        #hayAguasArriba := TRUE;
+	    END_IF;
+	    IF "DB_Est".Caja[#i].Activa AND "DB_Est".Caja[#i].X <= 1.0 AND "DB_Est".Caja[#i].N < #lleno THEN
+	        #hayHueco := TRUE;
+	    END_IF;
+	END_FOR;
+	IF NOT "DB_Est".Indexando THEN
+	    #c := "FC_CajaLlenado"();
+	    IF #Marcha AND "DB_Est".RS <> 30 AND "DB_Est".RS <> 40 THEN
+	        IF #c < 0 THEN
+	            "DB_Est".Indexando := "DB_Est".Almacen > 0 OR #hayAguasArriba;
+	        ELSIF "DB_Est".Caja[#c].N >= #lleno THEN
+	            "DB_Est".Indexando := "DB_Est".Almacen > 0 OR #hayAguasArriba;
+	        END_IF;
+	        IF "DB_Est".Indexando THEN
+	            "DB_Est".IdxResta := "DB_Par".PasoCaja;
+	        END_IF;
+	    END_IF;
+	    "DB_Est".Alarma[5] := "DB_Est".Almacen <= 0 AND NOT #hayHueco;
+	END_IF;
+	
+	IF "DB_Est".Indexando AND #Marcha THEN
+	    #dx := MIN(IN1 := "DB_Est".IdxResta, IN2 := "DB_Par".VelCajas * #dtS);
+	    "DB_Est".IdxResta := "DB_Est".IdxResta - #dx;
+	    "DB_Est".CintaCajasMm := "DB_Est".CintaCajasMm + #dx;
+	    FOR #i := 0 TO 5 DO
+	        IF "DB_Est".Caja[#i].Activa THEN
+	            "DB_Est".Caja[#i].X := "DB_Est".Caja[#i].X + #dx;
+	        END_IF;
+	    END_FOR;
+	    IF "DB_Est".IdxResta <= 0.001 THEN
+	        "DB_Est".Indexando := FALSE;
+	        #ocupado := FALSE;
+	        FOR #i := 0 TO 5 DO
+	            IF "DB_Est".Caja[#i].Activa THEN
+	                #pasos := ROUND("DB_Est".Caja[#i].X / "DB_Par".PasoCaja);
+	                "DB_Est".Caja[#i].X := DINT_TO_REAL(#pasos) * "DB_Par".PasoCaja;
+	                IF "DB_Est".Caja[#i].X > 1.5 * "DB_Par".PasoCaja THEN
+	                    "DB_Est".Caja[#i].Activa := FALSE;
+	                    "DB_Est".Kpi.CajasHechas := "DB_Est".Kpi.CajasHechas + 1;
+	                ELSIF ABS("DB_Est".Caja[#i].X + 2.0 * "DB_Par".PasoCaja) < 1.0 THEN
+	                    #ocupado := TRUE;
+	                END_IF;
+	            END_IF;
+	        END_FOR;
+	        // entra una caja vacia del almacen dos pasos aguas arriba
+	        IF "DB_Est".Almacen > 0 AND NOT #ocupado THEN
+	            FOR #i := 0 TO 5 DO
+	                IF NOT "DB_Est".Caja[#i].Activa THEN
+	                    "DB_Est".Caja[#i].Activa := TRUE;
+	                    "DB_Est".Caja[#i].X := -2.0 * "DB_Par".PasoCaja;
+	                    "DB_Est".Caja[#i].N := 0;
+	                    "DB_Est".Caja[#i].Id := "DB_Est".SigCaja;
+	                    "DB_Est".SigCaja := "DB_Est".SigCaja + 1;
+	                    "DB_Est".Almacen := "DB_Est".Almacen - 1;
+	                    EXIT;
+	                END_IF;
+	            END_FOR;
+	        END_IF;
+	    END_IF;
+	END_IF;
+END_FUNCTION

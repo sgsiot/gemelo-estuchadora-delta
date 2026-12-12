@@ -1,0 +1,37 @@
+{
+    "mver": "1.2.0",
+    "control": {
+        "identity": {
+            "name": "EstuchadoraDelta3D",
+            "version": "2",
+            "displayname": "Estuchadora delta 3D",
+            "icon": "./assets/icon.png",
+            "type": "guid://E063F198-621A-40E4-B34C-43A7E0F962B6",
+            "start": "./control/index.html"
+        },
+        "environment": {
+            "extensions": {
+                "HMI": {
+                    "mandatory": true,
+                    "version": "1.0"
+                }
+            }
+        },
+        "contracts": {
+            "api": {
+                "methods": {},
+                "events": {},
+                "properties": {
+                    "TwinState": {
+                        "type": "string",
+                        "default": ""
+                    },
+                    "CameraView": {
+                        "type": "number",
+                        "default": 1
+                    }
+                }
+            }
+        }
+    }
+}

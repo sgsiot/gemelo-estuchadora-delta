@@ -1,0 +1,517 @@
+FUNCTION "FC_Seguimiento" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Conveyor tracking: cada objeto de la imagen entra en la cola con el encoder latcheado de SU disparo,
+// asi la latencia de la vision no afecta a la precision. Filtra el mismo estuche visto en dos imagenes.
+   VAR_TEMP
+      i : Int;
+      k : Int;
+      libre : Int;
+      enc0 : LReal;
+      x0 : LReal;
+      y : Real;
+      xNow : Real;
+      dup : Bool;
+      n : Int;
+   END_VAR
+   VAR CONSTANT
+      BELTY : Real := -250.0;
+   END_VAR
+
+BEGIN
+	IF "DB_VisionIF".ResSeq <> "DB_Est".UltSeq THEN
+	    "DB_Est".UltSeq := "DB_VisionIF".ResSeq;
+	    IF "DB_VisionIF".ResTrigId = "DB_Est".TrigId THEN
+	        "DB_Est".EsperaRes := FALSE;
+	    END_IF;
+	    #enc0 := "DB_Est".TrigRing["DB_VisionIF".ResTrigId MOD 16];
+	    #n := MIN(IN1 := 8, IN2 := "DB_VisionIF".Cnt);
+	    FOR #i := 0 TO #n - 1 DO
+	        #x0 := REAL_TO_LREAL("DB_Par".CamX + "DB_VisionIF".Obj[#i].X);
+	        #y := #BELTY + "DB_VisionIF".Obj[#i].Y;
+	        #xNow := LREAL_TO_REAL(#x0 + ("DB_Est".EncMm - #enc0));
+	        #dup := FALSE;
+	        #libre := -1;
+	        FOR #k := 0 TO 15 DO
+	            IF "DB_Est".Trk[#k].St >= 1 THEN
+	                IF ABS("FC_PosTrk"(#k) - #xNow) < "DB_Par".TolDuplicado
+	                    AND ABS("DB_Est".Trk[#k].Y - #y) < "DB_Par".TolDuplicado THEN
+	                    #dup := TRUE;
+	                END_IF;
+	            ELSIF #libre < 0 THEN
+	                #libre := #k;
+	            END_IF;
+	        END_FOR;
+	        IF #dup THEN
+	            "DB_Est".Kpi.Duplicados := "DB_Est".Kpi.Duplicados + 1;
+	        ELSIF #libre >= 0 THEN
+	            "DB_Est".Trk[#libre].St := 1;
+	            "DB_Est".Trk[#libre].X0 := #x0;
+	            "DB_Est".Trk[#libre].Y := #y;
+	            "DB_Est".Trk[#libre].Rot := "DB_VisionIF".Obj[#i].Rot;
+	            "DB_Est".Trk[#libre].Enc0 := #enc0;
+	        END_IF;
+	    END_FOR;
+	END_IF;
+	FOR #k := 0 TO 15 DO
+	    IF "DB_Est".Trk[#k].St = 1 AND "FC_PosTrk"(#k) > "DB_Par".VentanaMax THEN
+	        "DB_Est".Trk[#k].St := 0;
+	        "DB_Est".Kpi.FueraVentana := "DB_Est".Kpi.FueraVentana + 1;
+	    END_IF;
+	END_FOR;
+END_FUNCTION
+
+FUNCTION "FC_ElegirObjetivo" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Elige el estuche mas adelantado que se puede interceptar y lanza el movimiento de cogida.
+// Punto de encuentro: iterar duracion del movimiento <-> avance de la cinta.
+   VAR_TEMP
+      i : Int;
+      k : Int;
+      best : Int;
+      v : Real;
+      xNow : Real;
+      x1 : Real;
+      dur : Real;
+      dx : Real;
+      dy : Real;
+      dz : Real;
+      bx : Real;
+      bT : Real;
+      valido : Bool;
+   END_VAR
+   VAR CONSTANT
+      ZPICK : Real := 22.0;
+   END_VAR
+
+BEGIN
+	IF "DB_Est".CintaMarcha THEN
+	    #v := "DB_Par".VelCinta;
+	ELSE
+	    #v := 0.0;
+	END_IF;
+	#best := -1;
+	#bx := -1.0E9;
+	#bT := 0.0;
+	FOR #i := 0 TO 15 DO
+	    IF "DB_Est".Trk[#i].St = 1 THEN
+	        #xNow := "FC_PosTrk"(#i);
+	        #x1 := #xNow;
+	        #dur := 0.0;
+	        #valido := TRUE;
+	        FOR #k := 1 TO 4 DO
+	            #dx := #x1 - "DB_Est".Tcp[0];
+	            #dy := "DB_Est".Trk[#i].Y - "DB_Est".Tcp[1];
+	            #dz := #ZPICK - "DB_Est".Tcp[2];
+	            #dur := "FC_TiempoMov"(SQRT(#dx * #dx + #dy * #dy + #dz * #dz));
+	            #x1 := #xNow + #v * #dur;
+	            IF #x1 < "DB_Par".VentanaMin THEN
+	                IF #v <= 0.0 THEN
+	                    #valido := FALSE;
+	                ELSE
+	                    #dur := MAX(IN1 := #dur, IN2 := ("DB_Par".VentanaMin - #xNow) / #v);
+	                    #x1 := #xNow + #v * #dur;
+	                END_IF;
+	                EXIT;
+	            END_IF;
+	        END_FOR;
+	        IF #valido AND #x1 <= "DB_Par".VentanaMax - #v * "DB_Par".PermanenciaMs / 1000.0 AND #x1 > #bx THEN
+	            #bx := #x1;
+	            #best := #i;
+	            #bT := #dur;
+	        END_IF;
+	    END_IF;
+	END_FOR;
+	#FC_ElegirObjetivo := #best >= 0;
+	IF #best >= 0 THEN
+	    "DB_Est".Objetivo := #best;
+	    "DB_Est".Trk[#best].St := 2;
+	    "FC_NuevoMov"(X1 := #bx, Y1 := "DB_Est".Trk[#best].Y, Z1 := #ZPICK, R1 := "DB_Est".Trk[#best].Rot,
+	                  V0 := 0.0, V1 := #v, Dur := #bT);
+	    "DB_Est".CicloIni := "DB_Est".Tiempo;
+	END_IF;
+END_FUNCTION
+
+FUNCTION "FC_IniciarDejada" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Va al hueco siguiente de la caja; si la caja no esta lista, espera encima (RS 50)
+   VAR_INPUT
+      V0 : Real;
+   END_VAR
+   VAR_TEMP
+      c : Int;
+      col : Int;
+      capa : Int;
+      x : Real;
+      y : Real;
+      z : Real;
+      dx : Real;
+      dy : Real;
+      dz : Real;
+   END_VAR
+   VAR CONSTANT
+      CASEY : Real := 280.0;
+      CASEZ : Real := -150.0;
+      PRODT : Real := 22.0;
+   END_VAR
+
+BEGIN
+	#c := "FC_CajaLlenado"();
+	IF #c < 0 OR "DB_Est".Indexando THEN
+	    #c := -1;
+	ELSIF "DB_Est".Caja[#c].N >= "DB_Par".Columnas * "DB_Par".Capas THEN
+	    #c := -1;
+	END_IF;
+	IF #c < 0 THEN
+	    #x := 0.0;
+	    #y := #CASEY - 40.0;
+	    #z := 140.0;
+	    "FC_NuevoMov"(X1 := #x, Y1 := #y, Z1 := #z, R1 := 90.0, V0 := #V0, V1 := 0.0,
+	                  Dur := "FC_TiempoMov"(SQRT("DB_Est".Tcp[0] * "DB_Est".Tcp[0]
+	                         + ("DB_Est".Tcp[1] - #CASEY) * ("DB_Est".Tcp[1] - #CASEY)
+	                         + ("DB_Est".Tcp[2] - 140.0) * ("DB_Est".Tcp[2] - 140.0))));
+	    "DB_Est".RS := 50;
+	    RETURN;
+	END_IF;
+	#col := "DB_Est".Caja[#c].N MOD "DB_Par".Columnas;
+	#capa := "DB_Est".Caja[#c].N / "DB_Par".Columnas;
+	#x := (INT_TO_REAL(#col) - INT_TO_REAL("DB_Par".Columnas - 1) / 2.0) * "DB_Par".PasoComp;
+	#y := #CASEY;
+	#z := #CASEZ + 5.0 + INT_TO_REAL(#capa + 1) * #PRODT;
+	#dx := #x - "DB_Est".Tcp[0];
+	#dy := #y - "DB_Est".Tcp[1];
+	#dz := #z - "DB_Est".Tcp[2];
+	"FC_NuevoMov"(X1 := #x, Y1 := #y, Z1 := #z, R1 := 90.0, V0 := #V0, V1 := 0.0,
+	              Dur := "FC_TiempoMov"(SQRT(#dx * #dx + #dy * #dy + #dz * #dz)));
+	"DB_Est".RS := 30;
+END_FUNCTION
+
+FUNCTION "FC_Robot" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Delta: 0 libre, 10 a coger, 20 acompanando + vacio, 30 a dejar, 40 soplado, 50 espera caja, 60 a reposo
+   VAR_INPUT
+      dtS : Real;
+      Marcha : Bool;
+      Bloqueo : Bool;
+   END_VAR
+   VAR_TEMP
+      v : Real;
+      i : Int;
+      c : Int;
+      hit : Int;
+      d : Real;
+      dmin : Real;
+      r : Real;
+      fin : Bool;
+      okIK : Bool;
+      a1 : Real;
+      a2 : Real;
+      a3 : Real;
+   END_VAR
+   VAR CONSTANT
+      ZHOME : Real := 250.0;
+      PRODT : Real := 22.0;
+   END_VAR
+
+BEGIN
+	IF #Bloqueo THEN    // emergencia o fallo: ejes parados donde esten
+	    RETURN;
+	END_IF;
+	IF "DB_Est".CintaMarcha THEN
+	    #v := "DB_Par".VelCinta;
+	ELSE
+	    #v := 0.0;
+	END_IF;
+	
+	CASE "DB_Est".RS OF
+	    0:
+	        IF #Marcha THEN
+	            IF "FC_ElegirObjetivo"() THEN
+	                "DB_Est".RS := 10;
+	            END_IF;
+	        ELSIF "DB_Est".Tcp[2] < #ZHOME - 1.0
+	            OR SQRT("DB_Est".Tcp[0] * "DB_Est".Tcp[0] + "DB_Est".Tcp[1] * "DB_Est".Tcp[1]) > 1.0 THEN
+	            "FC_NuevoMov"(X1 := 0.0, Y1 := 0.0, Z1 := #ZHOME, R1 := 0.0, V0 := 0.0, V1 := 0.0,
+	                          Dur := 1.5 * "FC_TiempoMov"(SQRT("DB_Est".Tcp[0] * "DB_Est".Tcp[0]
+	                                 + "DB_Est".Tcp[1] * "DB_Est".Tcp[1]
+	                                 + ("DB_Est".Tcp[2] - #ZHOME) * ("DB_Est".Tcp[2] - #ZHOME))));
+	            "DB_Est".RS := 60;
+	        END_IF;
+	        
+	    10:
+	        IF "FC_PasoMov"(#dtS) THEN
+	            "DB_Est".RS := 20;
+	            "DB_Est".Tmr := 0.0;
+	            "DB_Est".Vacio := TRUE;
+	        END_IF;
+	        
+	    20: // acompana a la cinta mientras se hace el vacio
+	        "DB_Est".Tcp[0] := "DB_Est".Tcp[0] + #v * #dtS;
+	        "DB_Est".Tmr := "DB_Est".Tmr + #dtS;
+	        IF "DB_Est".Tmr * 1000.0 >= "DB_Par".PermanenciaMs THEN
+	            #hit := -1;
+	            #dmin := 18.0;
+	            FOR #i := 0 TO 23 DO
+	                IF "DB_Est".Prod[#i].St = 1 THEN
+	                    #d := SQRT(("DB_Est".Prod[#i].X - "DB_Est".Tcp[0]) * ("DB_Est".Prod[#i].X - "DB_Est".Tcp[0])
+	                               + ("DB_Est".Prod[#i].Y - "DB_Est".Tcp[1]) * ("DB_Est".Prod[#i].Y - "DB_Est".Tcp[1]));
+	                    IF #d < #dmin THEN
+	                        #dmin := #d;
+	                        #hit := #i;
+	                    END_IF;
+	                END_IF;
+	            END_FOR;
+	            IF "DB_Est".Objetivo >= 0 THEN
+	                "DB_Est".Trk["DB_Est".Objetivo].St := 0;
+	            END_IF;
+	            "DB_Est".Objetivo := -1;
+	            #r := 100.0;
+	            IF #hit >= 0 THEN
+	                #r := "FC_Rnd"("DB_Est".Rng) * 100.0;
+	            END_IF;
+	            IF #hit >= 0 AND #r >= "DB_Par".PctFalloVacio THEN
+	                "DB_Est".Cogido := #hit;
+	                "DB_Est".Prod[#hit].St := 2;
+	                "DB_Est".FallosVacioSeg := 0;
+	                "FC_IniciarDejada"(#v);
+	            ELSE
+	                "DB_Est".Vacio := FALSE;
+	                IF #hit >= 0 THEN
+	                    "DB_Est".Kpi.FalloVacio := "DB_Est".Kpi.FalloVacio + 1;
+	                    "DB_Est".FallosVacioSeg := "DB_Est".FallosVacioSeg + 1;
+	                    IF "DB_Est".FallosVacioSeg >= 3 THEN
+	                        "DB_Est".Alarma[4] := TRUE;
+	                    END_IF;
+	                ELSE
+	                    "DB_Est".Kpi.CogidaVacia := "DB_Est".Kpi.CogidaVacia + 1;
+	                END_IF;
+	                "DB_Est".RS := 0;
+	            END_IF;
+	        END_IF;
+	        
+	    50: // con el estuche cogido, esperando caja
+	        #fin := TRUE;
+	        IF "DB_Est".Mv.Activo THEN
+	            #fin := "FC_PasoMov"(#dtS);
+	        END_IF;
+	        IF #fin THEN
+	            #c := "FC_CajaLlenado"();
+	            IF #c >= 0 AND NOT "DB_Est".Indexando THEN
+	                IF "DB_Est".Caja[#c].N < "DB_Par".Columnas * "DB_Par".Capas THEN
+	                    "FC_IniciarDejada"(0.0);
+	                END_IF;
+	            END_IF;
+	        END_IF;
+	        
+	    30:
+	        IF "FC_PasoMov"(#dtS) THEN
+	            "DB_Est".RS := 40;
+	            "DB_Est".Tmr := 0.0;
+	            "DB_Est".Vacio := FALSE;
+	        END_IF;
+	        
+	    40: // soplado y suelta
+	        "DB_Est".Tmr := "DB_Est".Tmr + #dtS;
+	        IF "DB_Est".Tmr * 1000.0 >= "DB_Par".SoltarMs THEN
+	            #c := "FC_CajaLlenado"();
+	            IF #c >= 0 THEN
+	                "DB_Est".Caja[#c].N := "DB_Est".Caja[#c].N + 1;
+	            END_IF;
+	            IF "DB_Est".Cogido >= 0 THEN
+	                "DB_Est".Prod["DB_Est".Cogido].St := 0;
+	            END_IF;
+	            "DB_Est".Cogido := -1;
+	            "DB_Est".Kpi.Cogidos := "DB_Est".Kpi.Cogidos + 1;
+	            "DB_Est".PpmRing["DB_Est".PpmIdx] := "DB_Est".PpmRing["DB_Est".PpmIdx] + 1;
+	            "DB_Est".Kpi.CicloMs := LREAL_TO_REAL(("DB_Est".Tiempo - "DB_Est".CicloIni) * 1000.0);
+	            "DB_Est".RS := 0;
+	        END_IF;
+	        
+	    60:
+	        IF "FC_PasoMov"(#dtS) THEN
+	            "DB_Est".RS := 0;
+	        END_IF;
+	        
+	    ELSE
+	        "DB_Est".RS := 0;
+	END_CASE;
+	
+	IF "DB_Est".Cogido >= 0 THEN   // el estuche va pegado a las ventosas
+	    "DB_Est".Prod["DB_Est".Cogido].X := "DB_Est".Tcp[0];
+	    "DB_Est".Prod["DB_Est".Cogido].Y := "DB_Est".Tcp[1];
+	    "DB_Est".Prod["DB_Est".Cogido].Z := "DB_Est".Tcp[2] - #PRODT;
+	    "DB_Est".Prod["DB_Est".Cogido].Rot := "DB_Est".Tcp[3];
+	END_IF;
+	#okIK := "FC_DeltaIK"(X := "DB_Est".Tcp[0], Y := "DB_Est".Tcp[1], Z := "DB_Est".Tcp[2],
+	                      A1 => #a1, A2 => #a2, A3 => #a3);
+	IF #okIK THEN
+	    "DB_Est".Eje[0] := #a1;
+	    "DB_Est".Eje[1] := #a2;
+	    "DB_Est".Eje[2] := #a3;
+	ELSE
+	    "DB_Est".Alarma[3] := TRUE;
+	END_IF;
+END_FUNCTION
+
+FUNCTION "FC_Maquina" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Modos, alarmas y llamada a la planta simulada + control. Llamar desde OB1 o desde un OB30.
+// Alarmas: 1 seta, 2 puerta abierta, 3 fuera de alcance, 4 3 fallos de vacio seguidos,
+//          5 sin cajas (para la entrada), 6 vision sin respuesta, 7 perdidas altas (aviso)
+   VAR_TEMP
+      dtR : LReal;
+      dtS : Real;
+      fallo : Bool;
+      marcha : Bool;
+      bloqueo : Bool;
+      i : Int;
+      suma : Int;
+      tot : DInt;
+   END_VAR
+
+BEGIN
+	#dtR := RUNTIME("DB_Est".RtMem);
+	IF NOT "DB_Est".Iniciado THEN
+	    "DB_Est".Iniciado := TRUE;
+	    "DB_Est".Almacen := "DB_Par".CajasAlmacen;
+	    "DB_Est".Tcp[2] := 250.0;
+	    "DB_Est".Cogido := -1;
+	    "DB_Est".Objetivo := -1;
+	    #dtR := 0.0;
+	END_IF;
+	IF #dtR > 0.05 THEN
+	    #dtR := 0.05;
+	ELSIF #dtR < 0.0 THEN
+	    #dtR := 0.0;
+	END_IF;
+	"DB_Est".dtReal := LREAL_TO_REAL(#dtR);
+	#dtS := LREAL_TO_REAL(#dtR) * "DB_Par".VelSim / 100.0;
+	"DB_Est".dtS := #dtS;
+	"DB_Est".Tiempo := "DB_Est".Tiempo + #dtS;
+	
+	"DB_Est".Alarma[1] := "DB_Hmi".Seta;
+	"DB_Est".Alarma[2] := "DB_Hmi".Puerta;
+	IF "DB_Hmi".Rearme THEN
+	    "DB_Hmi".Rearme := FALSE;
+	    IF NOT "DB_Hmi".Seta THEN
+	        "DB_Est".Alarma[3] := FALSE;
+	        "DB_Est".Alarma[4] := FALSE;
+	        "DB_Est".Alarma[6] := FALSE;
+	        "DB_Est".FallosVacioSeg := 0;
+	        "DB_Est".EsperaRes := FALSE;
+	        IF "DB_Est".MState >= 3 THEN
+	            "DB_Est".MState := 0;
+	        END_IF;
+	    END_IF;
+	END_IF;
+	#fallo := "DB_Est".Alarma[1] OR "DB_Est".Alarma[3] OR "DB_Est".Alarma[4] OR "DB_Est".Alarma[6];
+	IF "DB_Est".Alarma[1] THEN
+	    "DB_Est".MState := 4;
+	ELSIF #fallo THEN
+	    "DB_Est".MState := 3;
+	END_IF;
+	IF "DB_Hmi".Marcha THEN
+	    "DB_Hmi".Marcha := FALSE;
+	    IF NOT #fallo AND NOT "DB_Hmi".Puerta AND "DB_Est".MState = 0 THEN
+	        "DB_Est".MState := 1;
+	    END_IF;
+	END_IF;
+	IF "DB_Hmi".Paro THEN
+	    "DB_Hmi".Paro := FALSE;
+	    IF "DB_Est".MState = 1 THEN
+	        "DB_Est".MState := 2;
+	    END_IF;
+	END_IF;
+	IF "DB_Hmi".Reponer THEN
+	    "DB_Hmi".Reponer := FALSE;
+	    "DB_Est".Almacen := "DB_Par".CajasAlmacen;
+	END_IF;
+	IF "DB_Hmi".ResetKpi THEN
+	    "DB_Hmi".ResetKpi := FALSE;
+	    "DB_Est".Kpi.Cogidos := 0;
+	    "DB_Est".Kpi.Perdidos := 0;
+	    "DB_Est".Kpi.FalloVacio := 0;
+	    "DB_Est".Kpi.CogidaVacia := 0;
+	    "DB_Est".Kpi.CajasHechas := 0;
+	    "DB_Est".Kpi.FueraVentana := 0;
+	    "DB_Est".Kpi.Duplicados := 0;
+	END_IF;
+	IF "DB_Hmi".Puerta AND "DB_Est".MState = 1 THEN
+	    "DB_Est".MState := 2;
+	END_IF;
+	IF "DB_Est".MState = 2 AND ("DB_Est".RS = 0 OR "DB_Est".RS = 60) THEN
+	    "DB_Est".MState := 0;
+	END_IF;
+	#marcha := "DB_Est".MState = 1;
+	#bloqueo := "DB_Est".MState >= 3;
+	// parando: la cinta sigue solo mientras el robot va a coger; sin cajas se para la entrada
+	"DB_Est".CintaMarcha := (#marcha OR ("DB_Est".MState = 2 AND ("DB_Est".RS = 10 OR "DB_Est".RS = 20)))
+	                        AND NOT "DB_Est".Alarma[5];
+	
+	"FC_Cinta"(#dtS);
+	"FC_Camara"(#dtS);
+	"FC_Seguimiento"();
+	"FC_Cajas"(dtS := #dtS, Marcha := #marcha OR "DB_Est".MState = 2);
+	"FC_Robot"(dtS := #dtS, Marcha := #marcha, Bloqueo := #bloqueo);
+	
+	// KPIs: estuches del ultimo minuto (anillo de 60 s)
+	"DB_Est".SegT := "DB_Est".SegT + #dtS;
+	IF "DB_Est".SegT >= 1.0 THEN
+	    "DB_Est".SegT := "DB_Est".SegT - 1.0;
+	    "DB_Est".PpmIdx := ("DB_Est".PpmIdx + 1) MOD 60;
+	    "DB_Est".PpmRing["DB_Est".PpmIdx] := 0;
+	END_IF;
+	#suma := 0;
+	FOR #i := 0 TO 59 DO
+	    #suma := #suma + "DB_Est".PpmRing[#i];
+	END_FOR;
+	"DB_Est".Kpi.Ppm := #suma;
+	#tot := "DB_Est".Kpi.Cogidos + "DB_Est".Kpi.Perdidos;
+	IF #tot > 0 THEN
+	    "DB_Est".Kpi.Eficiencia := DINT_TO_REAL("DB_Est".Kpi.Cogidos) * 100.0 / DINT_TO_REAL(#tot);
+	ELSE
+	    "DB_Est".Kpi.Eficiencia := 100.0;
+	END_IF;
+	"DB_Est".Alarma[7] := #tot > 20 AND "DB_Est".Kpi.Eficiencia < 90.0;
+	
+	// espejo para el HMI
+	"DB_Hmi".Estado := "DB_Est".MState;
+	"DB_Hmi".EstadoRobot := "DB_Est".RS;
+	"DB_Hmi".HayFallo := #fallo;
+	FOR #i := 1 TO 8 DO
+	    "DB_Hmi".Alarma[#i] := "DB_Est".Alarma[#i];
+	END_FOR;
+	"DB_Hmi".Kpi := "DB_Est".Kpi;
+	"DB_Hmi".Almacen := "DB_Est".Almacen;
+	"DB_Hmi".CajaCap := "DB_Par".Columnas * "DB_Par".Capas;
+	"DB_Hmi".CajaN := 0;
+	#i := "FC_CajaLlenado"();
+	IF #i >= 0 THEN
+	    "DB_Hmi".CajaN := "DB_Est".Caja[#i].N;
+	END_IF;
+	FOR #i := 0 TO 3 DO
+	    "DB_Hmi".Tcp[#i] := "DB_Est".Tcp[#i];
+	END_FOR;
+	FOR #i := 1 TO 3 DO
+	    "DB_Hmi".Eje[#i] := "DB_Est".Eje[#i - 1];
+	END_FOR;
+	"DB_Hmi".Vacio := "DB_Est".Vacio;
+	"DB_Hmi".Disparos := "DB_Est".TrigId;
+	"DB_Hmi".DetCnt := "DB_VisionIF".Cnt;
+	FOR #i := 0 TO 7 DO
+	    "DB_Hmi".Det[#i] := "DB_VisionIF".Obj[#i];
+	END_FOR;
+	"DB_Hmi".Cola := 0;
+	FOR #i := 0 TO 15 DO
+	    "DB_Hmi".TrkSt[#i] := "DB_Est".Trk[#i].St;
+	    IF "DB_Est".Trk[#i].St > 0 THEN
+	        "DB_Hmi".Cola := "DB_Hmi".Cola + 1;
+	        "DB_Hmi".TrkX[#i] := "FC_PosTrk"(#i);
+	        "DB_Hmi".TrkY[#i] := "DB_Est".Trk[#i].Y;
+	    END_IF;
+	END_FOR;
+END_FUNCTION

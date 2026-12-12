@@ -1,0 +1,272 @@
+FUNCTION "FC_Rnd" : Real
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Generador congruente lineal (mismo que el emulador): devuelve 0..1
+   VAR_IN_OUT
+      Semilla : UDInt;
+   END_VAR
+   VAR_TEMP
+      tmp : ULInt;
+   END_VAR
+
+BEGIN
+	#tmp := UDINT_TO_ULINT(#Semilla) * ULINT#1664525 + ULINT#1013904223;
+	#Semilla := ULINT_TO_UDINT(#tmp MOD ULINT#4294967296);
+	#FC_Rnd := LREAL_TO_REAL(UDINT_TO_LREAL(#Semilla) / 4294967296.0);
+END_FUNCTION
+
+FUNCTION "FC_Atan2" : Real
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Y : Real;
+      X : Real;
+   END_VAR
+
+BEGIN
+	IF #X > 0.0 THEN
+	    #FC_Atan2 := ATAN(#Y / #X);
+	ELSIF #X < 0.0 THEN
+	    IF #Y >= 0.0 THEN
+	        #FC_Atan2 := ATAN(#Y / #X) + 3.14159265;
+	    ELSE
+	        #FC_Atan2 := ATAN(#Y / #X) - 3.14159265;
+	    END_IF;
+	ELSIF #Y > 0.0 THEN
+	    #FC_Atan2 := 1.57079633;
+	ELSIF #Y < 0.0 THEN
+	    #FC_Atan2 := -1.57079633;
+	ELSE
+	    #FC_Atan2 := 0.0;
+	END_IF;
+END_FUNCTION
+
+FUNCTION "FC_DeltaIK" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Cinematica inversa del delta. X,Y,Z = TCP en mundo (mm). Angulos en grados, positivos hacia abajo.
+// R 210, r 60, brazo 400, antebrazo 950, base a Z 1050, herramienta 140 mm
+   VAR_INPUT
+      X : Real;
+      Y : Real;
+      Z : Real;
+   END_VAR
+   VAR_OUTPUT
+      A1 : Real;
+      A2 : Real;
+      A3 : Real;
+   END_VAR
+   VAR_TEMP
+      i : Int;
+      ph : Real;
+      c : Real;
+      sn : Real;
+      xp : Real;
+      yp : Real;
+      ze : Real;
+      a : Real;
+      kA : Real;
+      kB : Real;
+      kK : Real;
+      rr : Real;
+      base : Real;
+      d : Real;
+      t1 : Real;
+      t2 : Real;
+      ang : Array[0..2] of Real;
+   END_VAR
+   VAR CONSTANT
+      R : Real := 210.0;
+      Re : Real := 60.0;
+      La : Real := 400.0;
+      Lb : Real := 950.0;
+      ZB : Real := 1050.0;
+      TOOL : Real := 140.0;
+   END_VAR
+
+BEGIN
+	#FC_DeltaIK := TRUE;
+	#ze := #Z + #TOOL - #ZB;
+	FOR #i := 0 TO 2 DO
+	    #ph := INT_TO_REAL(#i) * 2.09439510;
+	    #c := COS(#ph);
+	    #sn := SIN(#ph);
+	    #xp := #X * #c + #Y * #sn;
+	    #yp := -#X * #sn + #Y * #c;
+	    #a := #xp + #Re - #R;
+	    #kA := -2.0 * #a * #La;
+	    #kB := 2.0 * #ze * #La;
+	    #kK := #Lb * #Lb - #yp * #yp - #La * #La - #a * #a - #ze * #ze;
+	    #rr := SQRT(#kA * #kA + #kB * #kB);
+	    IF #rr < 0.001 OR ABS(#kK) > #rr THEN
+	        #FC_DeltaIK := FALSE;
+	        #ang[#i] := 0.0;
+	    ELSE
+	        #base := "FC_Atan2"(Y := #kB, X := #kA);
+	        #d := ACOS(#kK / #rr);
+	        #t1 := #base + #d;
+	        #t2 := #base - #d;
+	        IF COS(#t1) >= COS(#t2) THEN
+	            #ang[#i] := #t1 * 57.2957795;
+	        ELSE
+	            #ang[#i] := #t2 * 57.2957795;
+	        END_IF;
+	    END_IF;
+	END_FOR;
+	#A1 := #ang[0];
+	#A2 := #ang[1];
+	#A3 := #ang[2];
+END_FUNCTION
+
+FUNCTION "FC_SegEval" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Trayectoria "gate": salida/llegada verticales, X con velocidad V0 al salir y V1 al llegar
+   VAR_INPUT
+      Tau : Real;
+   END_VAR
+   VAR_IN_OUT
+      M : "UDT_Mov";
+   END_VAR
+   VAR_OUTPUT
+      X : Real;
+      Y : Real;
+      Z : Real;
+      R : Real;
+   END_VAR
+   VAR_TEMP
+      t : Real;
+      sv : Real;
+      h : Real;
+      g : Real;
+      sb : Real;
+   END_VAR
+
+BEGIN
+	#t := #Tau;
+	IF #t > 1.0 THEN
+	    #t := 1.0;
+	ELSIF #t < 0.0 THEN
+	    #t := 0.0;
+	END_IF;
+	#sv := #t - SIN(6.28318531 * #t) / 6.28318531;
+	#h := #t - 2.0 * #t * #t + #t * #t * #t;
+	#g := #t * #t * #t - #t * #t;
+	#X := #M.X0 + (#M.X1 - #M.X0) * #sv + #M.V0 * #M.Dur * #h + #M.V1 * #M.Dur * #g;
+	#Y := #M.Y0 + (#M.Y1 - #M.Y0) * #sv;
+	#sb := SIN(3.14159265 * #t);
+	#Z := #M.Z0 + (#M.Z1 - #M.Z0) * #sv + #M.H * #sb * #sb;
+	#R := #M.R0 + (#M.R1 - #M.R0) * #sv;
+END_FUNCTION
+
+FUNCTION "FC_TiempoMov" : Real
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Dist : Real;
+   END_VAR
+
+BEGIN
+	#FC_TiempoMov := ("DB_Par".TMin + #Dist / MAX(IN1 := "DB_Par".VelMedia, IN2 := 100.0)) * 100.0
+	                 / MAX(IN1 := "DB_Par".Override, IN2 := 10.0);
+END_FUNCTION
+
+FUNCTION "FC_NuevoMov" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Prepara "DB_Est".Mv desde la posicion actual del TCP
+   VAR_INPUT
+      X1 : Real;
+      Y1 : Real;
+      Z1 : Real;
+      R1 : Real;
+      V0 : Real;
+      V1 : Real;
+      Dur : Real;
+   END_VAR
+   VAR_TEMP
+      d : Real;
+      dx : Real;
+      dy : Real;
+      dz : Real;
+   END_VAR
+
+BEGIN
+	#dx := #X1 - "DB_Est".Tcp[0];
+	#dy := #Y1 - "DB_Est".Tcp[1];
+	#dz := #Z1 - "DB_Est".Tcp[2];
+	#d := SQRT(#dx * #dx + #dy * #dy + #dz * #dz);
+	"DB_Est".Mv.X0 := "DB_Est".Tcp[0];
+	"DB_Est".Mv.Y0 := "DB_Est".Tcp[1];
+	"DB_Est".Mv.Z0 := "DB_Est".Tcp[2];
+	"DB_Est".Mv.R0 := "DB_Est".Tcp[3];
+	"DB_Est".Mv.X1 := #X1;
+	"DB_Est".Mv.Y1 := #Y1;
+	"DB_Est".Mv.Z1 := #Z1;
+	"DB_Est".Mv.R1 := #R1;
+	"DB_Est".Mv.V0 := #V0;
+	"DB_Est".Mv.V1 := #V1;
+	"DB_Est".Mv.Dur := MAX(IN1 := #Dur, IN2 := 0.05);
+	"DB_Est".Mv.H := MIN(IN1 := 150.0, IN2 := MAX(IN1 := 50.0, IN2 := 40.0 + 0.12 * #d));
+	"DB_Est".Mv.El := 0.0;
+	"DB_Est".Mv.Activo := TRUE;
+END_FUNCTION
+
+FUNCTION "FC_PasoMov" : Bool
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Avanza el movimiento activo dtS segundos. TRUE al terminar.
+   VAR_INPUT
+      dtS : Real;
+   END_VAR
+   VAR_TEMP
+      x : Real;
+      y : Real;
+      z : Real;
+      r : Real;
+   END_VAR
+
+BEGIN
+	"DB_Est".Mv.El := "DB_Est".Mv.El + #dtS;
+	"FC_SegEval"(Tau := "DB_Est".Mv.El / "DB_Est".Mv.Dur,
+	             M := "DB_Est".Mv,
+	             X => #x, Y => #y, Z => #z, R => #r);
+	"DB_Est".Tcp[0] := #x;
+	"DB_Est".Tcp[1] := #y;
+	"DB_Est".Tcp[2] := #z;
+	"DB_Est".Tcp[3] := #r;
+	#FC_PasoMov := "DB_Est".Mv.El >= "DB_Est".Mv.Dur;
+	IF #FC_PasoMov THEN
+	    "DB_Est".Mv.Activo := FALSE;
+	END_IF;
+END_FUNCTION
+
+FUNCTION "FC_PosTrk" : Real
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Posicion X actual de una entrada de la cola (conveyor tracking con encoder latcheado)
+   VAR_INPUT
+      i : Int;
+   END_VAR
+
+BEGIN
+	#FC_PosTrk := LREAL_TO_REAL("DB_Est".Trk[#i].X0 + ("DB_Est".EncMm - "DB_Est".Trk[#i].Enc0));
+END_FUNCTION
+
+FUNCTION "FC_CajaLlenado" : Int
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Indice de la caja que esta en el puesto de llenado (X = 0), o -1
+   VAR_TEMP
+      i : Int;
+   END_VAR
+
+BEGIN
+	#FC_CajaLlenado := -1;
+	FOR #i := 0 TO 5 DO
+	    IF "DB_Est".Caja[#i].Activa AND ABS("DB_Est".Caja[#i].X) < 1.0 THEN
+	        #FC_CajaLlenado := #i;
+	        RETURN;
+	    END_IF;
+	END_FOR;
+END_FUNCTION

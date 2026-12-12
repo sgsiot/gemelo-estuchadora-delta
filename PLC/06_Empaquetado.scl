@@ -1,0 +1,89 @@
+FUNCTION "FC_Empaquetar" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+// Estado del gemelo en una sola cadena para el control 3D del HMI (cada 50 ms de tiempo real).
+// E1|tcpX,tcpY,tcpZ,giro*10,eje1*10,eje2*10,eje3*10,vacio,RS,estado|enc,cintaCajas,flash,columnas,capas
+//   |P;id,st,x,y,z,giro*10 ... |C;id,x,n ... |
+   VAR_TEMP
+      buf : WString[2000];
+      ws : WString[24];
+      v : Array[0..15] of DInt;
+      n : Int;
+      i : Int;
+      k : Int;
+   END_VAR
+
+BEGIN
+	"DB_Est".PackT := "DB_Est".PackT + "DB_Est".dtReal;
+	IF "DB_Est".PackT < 0.05 THEN
+	    RETURN;
+	END_IF;
+	"DB_Est".PackT := 0.0;
+	
+	#buf := WSTRING#'E1|';
+	#v[0] := REAL_TO_DINT("DB_Est".Tcp[0]);
+	#v[1] := REAL_TO_DINT("DB_Est".Tcp[1]);
+	#v[2] := REAL_TO_DINT("DB_Est".Tcp[2]);
+	#v[3] := REAL_TO_DINT("DB_Est".Tcp[3] * 10.0);
+	#v[4] := REAL_TO_DINT("DB_Est".Eje[0] * 10.0);
+	#v[5] := REAL_TO_DINT("DB_Est".Eje[1] * 10.0);
+	#v[6] := REAL_TO_DINT("DB_Est".Eje[2] * 10.0);
+	#v[7] := BOOL_TO_DINT("DB_Est".Vacio);
+	#v[8] := INT_TO_DINT("DB_Est".RS);
+	#v[9] := INT_TO_DINT("DB_Est".MState);
+	#v[10] := LREAL_TO_DINT("DB_Est".EncMm);
+	#v[11] := LREAL_TO_DINT("DB_Est".CintaCajasMm);
+	#v[12] := BOOL_TO_DINT("DB_Est".Flash > 0.0);
+	#v[13] := INT_TO_DINT("DB_Par".Columnas);
+	#v[14] := INT_TO_DINT("DB_Par".Capas);
+	FOR #i := 0 TO 14 DO
+	    #ws := DINT_TO_WSTRING(#v[#i]);
+	    #buf := CONCAT(IN1 := #buf, IN2 := #ws);
+	    IF #i = 9 OR #i = 14 THEN
+	        #buf := CONCAT(IN1 := #buf, IN2 := WSTRING#'|');
+	    ELSE
+	        #buf := CONCAT(IN1 := #buf, IN2 := WSTRING#',');
+	    END_IF;
+	END_FOR;
+	
+	#buf := CONCAT(IN1 := #buf, IN2 := WSTRING#'P');
+	FOR #k := 0 TO 23 DO
+	    IF "DB_Est".Prod[#k].St = 1 OR "DB_Est".Prod[#k].St = 2 THEN
+	        #v[0] := "DB_Est".Prod[#k].Id;
+	        #v[1] := INT_TO_DINT("DB_Est".Prod[#k].St);
+	        #v[2] := REAL_TO_DINT("DB_Est".Prod[#k].X);
+	        #v[3] := REAL_TO_DINT("DB_Est".Prod[#k].Y);
+	        #v[4] := REAL_TO_DINT("DB_Est".Prod[#k].Z);
+	        #v[5] := REAL_TO_DINT("DB_Est".Prod[#k].Rot * 10.0);
+	        FOR #i := 0 TO 5 DO
+	            IF #i = 0 THEN
+	                #buf := CONCAT(IN1 := #buf, IN2 := WSTRING#';');
+	            ELSE
+	                #buf := CONCAT(IN1 := #buf, IN2 := WSTRING#',');
+	            END_IF;
+	            #ws := DINT_TO_WSTRING(#v[#i]);
+	            #buf := CONCAT(IN1 := #buf, IN2 := #ws);
+	        END_FOR;
+	    END_IF;
+	END_FOR;
+	
+	#buf := CONCAT(IN1 := #buf, IN2 := WSTRING#'|C');
+	FOR #k := 0 TO 5 DO
+	    IF "DB_Est".Caja[#k].Activa THEN
+	        #v[0] := "DB_Est".Caja[#k].Id;
+	        #v[1] := REAL_TO_DINT("DB_Est".Caja[#k].X);
+	        #v[2] := INT_TO_DINT("DB_Est".Caja[#k].N);
+	        FOR #i := 0 TO 2 DO
+	            IF #i = 0 THEN
+	                #buf := CONCAT(IN1 := #buf, IN2 := WSTRING#';');
+	            ELSE
+	                #buf := CONCAT(IN1 := #buf, IN2 := WSTRING#',');
+	            END_IF;
+	            #ws := DINT_TO_WSTRING(#v[#i]);
+	            #buf := CONCAT(IN1 := #buf, IN2 := #ws);
+	        END_FOR;
+	    END_IF;
+	END_FOR;
+	#buf := CONCAT(IN1 := #buf, IN2 := WSTRING#'|');
+	"DB_Hmi".TwinState := #buf;
+END_FUNCTION

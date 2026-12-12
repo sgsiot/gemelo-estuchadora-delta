@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Generador WinCC Unified para el gemelo de la estuchadora delta (TIA Portal V20 Openness).
+       dotnet build -c Release   (o abrir con Visual Studio 2019/2022)
+       Si TIA esta en otra ruta: dotnet build -c Release -p:TiaApi="D:\...\PublicAPI\V20" -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>EstuchadoraHmi</AssemblyName>
+    <RootNamespace>EstuchadoraHmi</RootNamespace>
+    <TiaApi Condition="'$(TiaApi)' == ''">C:\Program Files\Siemens\Automation\Portal V20\PublicAPI\V20</TiaApi>
+    <TiaDll Condition="Exists('$(TiaApi)\net48\Siemens.Engineering.dll')">$(TiaApi)\net48\Siemens.Engineering.dll</TiaDll>
+    <TiaDll Condition="'$(TiaDll)' == ''">$(TiaApi)\Siemens.Engineering.dll</TiaDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Siemens.Engineering">
+      <HintPath>$(TiaDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Drawing" />
+    <Reference Include="Microsoft.CSharp" />
+  </ItemGroup>
+</Project>

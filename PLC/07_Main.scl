@@ -1,0 +1,11 @@
+ORGANIZATION_BLOCK "Main"
+TITLE = "Main Program Sweep (Cycle)"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+
+BEGIN
+	// Gemelo de la estuchadora delta. El paso de tiempo se mide con RUNTIME,
+	// asi que funciona igual en OB1 que en un OB de alarma ciclica.
+	"FC_Maquina"();
+	"FC_Empaquetar"();
+END_ORGANIZATION_BLOCK

@@ -1,0 +1,11 @@
+# compilacion del generador
+hmi_openness/bin/
+hmi_openness/obj/
+hmi_openness/propiedades_*.txt
+hmi_openness/dump_*.txt
+# paquete del control (se genera con build_cwc.py)
+CWC/*.zip
+# codigo de Siemens: no se distribuye (ver README)
+CWC/*/control/js/webcc.min.js
+__pycache__/
+pruebas/scl.js
