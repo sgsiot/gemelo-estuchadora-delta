@@ -1,0 +1,160 @@
+// =====================================================================
+//  02 - DBs globales
+//   DB_IO    : imagen de E/S de la maquina. El modelo fisico escribe las
+//              entradas B_/S_ y lee las salidas Y_. Para pasar a la maquina
+//              real basta con cablear estas variables a la periferia.
+//   DB_Mando : ordenes del HMI, modo, mando manual e inyeccion de fallos
+//   DB_Param : formato activo, geometria de la maquina y recetas
+//
+//   Cabezales (indice 1..2 en todos los arrays):
+//     1 = A  lado del operario (el que se ve delante en el video)
+//     2 = B  lado opuesto, montado un poco antes en la cinta
+//   La cinta avanza de izquierda a derecha. X = 0 es el principio de la
+//   cinta de la etiquetadora; la cinta de entrada empieza en X = -250.
+// =====================================================================
+
+DATA_BLOCK "DB_IO"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      // ---------------- salidas (PLC -> maquina)
+      Y_Cinta : Bool;           // variador de la cinta: marcha
+      Y_VelCinta : Real;        // consigna del variador (m/min)
+      Y_CabA : Bool;            // driver del motor paso a paso del cabezal A: marcha
+      Y_VelCabA : Real;         // consigna de velocidad de banda A (mm/s)
+      Y_CabB : Bool;            // cabezal B
+      Y_VelCabB : Real;
+      Y_LuzVerde : Bool;        // baliza
+      Y_LuzAmbar : Bool;
+      Y_LuzRoja : Bool;
+      Y_Zumbador : Bool;
+      // ---------------- entradas (maquina -> PLC)
+      S_EncCinta : DInt;        // encoder de la cinta (0,1 mm por impulso)
+      S_VariadorOK : Bool;      // variador sin fallo
+      S_SetaOK : Bool;          // circuito de emergencia OK (TRUE = no pulsada)
+      B_Entrada : Bool;         // fotocelula de entrada (X = 0)
+      B_ProdA : Bool;           // fotocelula de producto del cabezal A
+      B_ProdB : Bool;           // fotocelula de producto del cabezal B
+      B_GapA : Bool;            // sensor de hueco de etiqueta (horquilla) A: TRUE = hueco
+      B_GapB : Bool;
+      B_VerifA : Bool;          // sensor de presencia de etiqueta despues del cepillo A
+      B_VerifB : Bool;
+      B_BobBajaA : Bool;        // bobina de etiquetas A casi agotada
+      B_BobBajaB : Bool;
+      B_Salida : Bool;          // fotocelula de salida (cuenta garrafas)
+      B_SalidaLlena : Bool;     // senal de la maquina siguiente: no admite mas garrafas
+   END_VAR
+
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "DB_Mando"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      // pulsos desde el HMI (el PLC los devuelve a FALSE)
+      Marcha : Bool;
+      Paro : Bool;              // para la cinta cuando acaban las etiquetas en curso
+      Reset : Bool;             // acusa fallos
+      ResetContadores : Bool;
+      CargarFormato : Bool;     // copia el formato seleccionado a DB_Param (solo parada)
+      AvanceA : Bool;           // manual: saca una etiqueta por el cabezal A
+      AvanceB : Bool;
+      CambioBobA : Bool;        // el operario pone una bobina nueva (y reenhebra)
+      CambioBobB : Bool;
+      // estados mantenidos
+      Seta : Bool;              // TRUE = seta de emergencia pulsada (enclavada)
+      ModoManual : Bool;        // FALSE = automatico
+      JogCinta : Bool;          // manual: cinta en marcha
+      HabA : Bool := TRUE;      // cabezal A habilitado (FALSE = etiqueta solo por un lado)
+      HabB : Bool := TRUE;
+      PararSiFalta : Bool := TRUE; // fallo y paro si una garrafa sale sin etiqueta
+      Alimentacion : Bool := TRUE; // la linea anterior envia garrafas
+      Formato : Int := 1;       // 1..3 formato seleccionado en el HMI
+      FactorVel : Real := 1.0;  // velocidad de la simulacion (x1 = tiempo real)
+      // inyeccion de fallos de la simulacion
+      Sim_RoturaA : Bool;          // se rompe la banda del cabezal A
+      Sim_RoturaB : Bool;
+      Sim_DespegueA : Real := 0.0; // % de etiquetas A que no pegan y caen
+      Sim_DespegueB : Real := 0.0;
+      Sim_Atasco : Bool;           // la proxima garrafa se engancha en la guia de entrada
+      Sim_SalidaBloq : Bool;       // la maquina siguiente esta llena
+      Sim_FalloVariador : Bool;    // disparo del variador de la cinta
+   END_VAR
+
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "DB_Param"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      // ---------------- formato activo (se carga desde Formatos[])
+      FormatoActivo : Int := 1;
+      NombreFormato : String[24] := 'GARRAFA 5 L';
+      AnchoProd : Real := 190.0;    // mm en el sentido de avance
+      FondoProd : Real := 130.0;    // mm transversal
+      AltoProd : Real := 290.0;     // mm
+      LargoEtq : Real := 140.0;     // mm
+      AltoEtq : Real := 120.0;      // mm
+      GapEtq : Real := 3.0;         // mm entre etiquetas en la banda
+      PosEtqA : Real := 25.0;       // mm del frontal de la garrafa a la etiqueta A
+      PosEtqB : Real := 25.0;       // mm del frontal de la garrafa a la etiqueta B
+      VelCinta : Real := 12.0;      // m/min
+      Hueco : Real := 120.0;        // mm entre garrafas a la entrada (+-20 % aleatorio)
+      AjusteA : Real := 0.0;        // % de velocidad de banda respecto a la cinta
+      AjusteB : Real := 0.0;
+      VelManual : Real := 120.0;    // mm/s de banda en avance manual
+      EtqPorBobina : Int := 400;    // etiquetas en una bobina nueva
+      AvisoBobina : Int := 40;      // aviso de bobina baja
+      TAtascoMs : DInt := 4000;     // fotocelula de entrada tapada con la cinta en marcha
+      TSalidaMs : DInt := 1500;     // maquina siguiente llena antes de parar la cinta
+      // ---------------- geometria de la maquina (mm)
+      LargoCinta : Real := 3600.0;
+      XEntrada : Real := -250.0;    // principio de la cinta de entrada
+      PosCab : Array[1..2] of Real := [1800.0, 1250.0];  // punta de la pala A / B
+      DistSensor : Real := 250.0;   // fotocelula de producto antes de la pala
+      DistVerif : Real := 320.0;    // sensor de verificacion despues de la pala
+      XSalida : Real := 3450.0;     // fotocelula de salida
+      DiamMax : Real := 300.0;      // bobina nueva
+      DiamNucleo : Real := 76.0;    // mandril
+      DiamRebMax : Real := 230.0;   // rebobinador lleno
+      // ---------------- recetas
+      Formatos : Array[1..3] of "typeFormato";
+   END_VAR
+
+BEGIN
+   Formatos[1].Nombre := 'GARRAFA 5 L';
+   Formatos[1].Ancho := 190.0;
+   Formatos[1].Fondo := 130.0;
+   Formatos[1].Alto := 290.0;
+   Formatos[1].LargoEtq := 140.0;
+   Formatos[1].AltoEtq := 120.0;
+   Formatos[1].GapEtq := 3.0;
+   Formatos[1].PosEtq := 25.0;
+   Formatos[1].VelCinta := 12.0;
+   Formatos[1].Hueco := 120.0;
+   Formatos[2].Nombre := 'GARRAFA 10 L';
+   Formatos[2].Ancho := 240.0;
+   Formatos[2].Fondo := 150.0;
+   Formatos[2].Alto := 360.0;
+   Formatos[2].LargoEtq := 180.0;
+   Formatos[2].AltoEtq := 150.0;
+   Formatos[2].GapEtq := 3.0;
+   Formatos[2].PosEtq := 30.0;
+   Formatos[2].VelCinta := 10.0;
+   Formatos[2].Hueco := 140.0;
+   Formatos[3].Nombre := 'GARRAFA 2 L';
+   Formatos[3].Ancho := 140.0;
+   Formatos[3].Fondo := 105.0;
+   Formatos[3].Alto := 230.0;
+   Formatos[3].LargoEtq := 100.0;
+   Formatos[3].AltoEtq := 90.0;
+   Formatos[3].GapEtq := 3.0;
+   Formatos[3].PosEtq := 20.0;
+   Formatos[3].VelCinta := 15.0;
+   Formatos[3].Hueco := 100.0;
+END_DATA_BLOCK

@@ -1,0 +1,15 @@
+// =====================================================================
+//  07 - Main (OB1): primero la maquina simulada, despues el control.
+//  OJO: al generar esta fuente se SUSTITUYE el Main del proyecto. Si tu
+//  Main ya tiene otras cosas, no la importes y pon estas dos llamadas.
+// =====================================================================
+
+ORGANIZATION_BLOCK "Main"
+TITLE = "Main Program Sweep (Cycle)"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+
+BEGIN
+	"DB_SimEtiquetadora"();
+	"DB_Etiquetadora"();
+END_ORGANIZATION_BLOCK

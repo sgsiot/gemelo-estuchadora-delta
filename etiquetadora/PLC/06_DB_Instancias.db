@@ -1,0 +1,21 @@
+// =====================================================================
+//  06 - DBs de instancia (los usa el HMI)
+// =====================================================================
+
+DATA_BLOCK "DB_SimEtiquetadora"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+"FB_SimEtiquetadora"
+
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK "DB_Etiquetadora"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+"FB_Etiquetadora"
+
+BEGIN
+END_DATA_BLOCK

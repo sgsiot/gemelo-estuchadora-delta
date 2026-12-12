@@ -1,0 +1,428 @@
+// =====================================================================
+//  04 - FB_SimEtiquetadora : modelo fisico de la etiquetadora (replica del video)
+//   Lee las salidas Y_ de DB_IO y escribe las entradas B_/S_.
+//   - cinta de charnela con variador (rampa) y encoder en mm
+//   - garrafas que entran desde la linea anterior con hueco variable,
+//     se empujan en fila si la salida esta bloqueada o una se atasca
+//   - 2 cabezales con banda vertical: bobina que se gasta, bailarin,
+//     pala de despegue, rebobinador del soporte, sensor de hueco y
+//     sensor de verificacion despues del cepillo
+//   - la etiqueta que sale por la pala se pega en la garrafa que pasa
+//     delante en ese momento (si no hay garrafa, queda colgando y cae)
+//   Tiempo simulado = tiempo real x DB_Mando.FactorVel
+//   Tambien guarda los valores que usa el HMI para la animacion.
+// =====================================================================
+
+FUNCTION_BLOCK "FB_SimEtiquetadora"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR
+      Prod : Array[1..16] of "typeProducto";   // memoria circular de garrafas
+      Cab : Array[1..2] of "typeCabezal";      // 1 = A (operario), 2 = B
+      Cabeza : Int := 1;             // hueco de la garrafa mas adelantada
+      Num : Int;                     // garrafas sobre la maquina
+      SigId : DInt;
+      VelReal : Real;                // velocidad real de la cinta (mm/s)
+      VelMin : Real;                 // la misma en m/min (HMI)
+      Enc : LReal;                   // posicion de la cinta (mm)
+      HuecoSig : Real;               // hueco con el que entrara la proxima garrafa
+      Salidas : DInt;                // garrafas entregadas a la maquina siguiente
+      PasoAnt : Real;                // paso de etiqueta con el que esta enhebrada la banda
+      Semilla : DWord := 16#2545F491;
+      TAnt : Time;
+      MsCiclo : Real;                // duracion del ultimo ciclo de PLC (diagnostico)
+      Inicializado : Bool;
+   END_VAR
+   VAR_TEMP
+      ahora : Time;
+      ms : Real;
+      f : Real;
+      dts : Real;                    // segundos simulados de este ciclo
+      dx : Real;
+      objetivo : Real;
+      limite : Real;
+      nuevo : Real;
+      W : Real;
+      L : Real;
+      P : Real;
+      pos : Real;
+      d : Real;
+      v : Real;
+      adv : Real;
+      r : Real;
+      x0 : Real;
+      x1 : Real;
+      i : Int;
+      j : Int;
+      k : Int;
+      h : Int;
+      kk : DInt;
+      run : Bool;
+      roto : Bool;
+      hay : Bool;
+      gap : Bool;
+      verif : Bool;
+      foto : Bool;
+      cambio : Bool;
+      barrido : Bool;
+      prev : Real;
+      desp : Real;
+   END_VAR
+
+BEGIN
+	// ============================ TIEMPO ===============================
+	#ahora := TIME_TCK();
+	IF NOT #Inicializado THEN
+	    #TAnt := #ahora;
+	    #Cabeza := 1;
+	    #Num := 0;
+	    FOR #h := 1 TO 2 DO
+	        #Cab[#h].Bobina := "DB_Param".EtqPorBobina;
+	    END_FOR;
+	    #HuecoSig := "DB_Param".Hueco;
+	    #Inicializado := TRUE;
+	END_IF;
+	#ms := DINT_TO_REAL(TIME_TO_DINT(#ahora - #TAnt));
+	#TAnt := #ahora;
+	IF #ms < 0.0 THEN
+	    #ms := 0.0;
+	ELSIF #ms > 100.0 THEN
+	    #ms := 100.0;
+	END_IF;
+	#MsCiclo := #ms;
+	#f := "DB_Mando".FactorVel;
+	IF #f < 0.05 THEN
+	    #f := 0.05;
+	ELSIF #f > 10.0 THEN
+	    #f := 10.0;
+	END_IF;
+	#dts := #ms * #f / 1000.0;
+	#W := "DB_Param".AnchoProd;
+	#L := "DB_Param".LargoEtq;
+	#P := #L + "DB_Param".GapEtq;
+	IF #P < 10.0 THEN
+	    #P := 10.0;
+	END_IF;
+	// cambio de formato: el operario pone las bobinas de la etiqueta nueva y las enhebra
+	// con la primera etiqueta en la punta de la pala
+	IF ABS(#P - #PasoAnt) > 0.01 THEN
+	    FOR #h := 1 TO 2 DO
+	        #Cab[#h].WebPos := 0.0;
+	        #Cab[#h].EtqIdx := 0;
+	        #Cab[#h].EtqProd := 0;
+	        #Cab[#h].EtqDisp := 0.0;
+	        #Cab[#h].Bobina := "DB_Param".EtqPorBobina;
+	    END_FOR;
+	    #PasoAnt := #P;
+	END_IF;
+
+	// ============================ OPERARIO =============================
+	// al acusar fallos el operario rearma el variador y suelta la garrafa atascada
+	IF "DB_Mando".Reset THEN
+	    "DB_Mando".Sim_FalloVariador := FALSE;
+	    FOR #i := 1 TO 16 DO
+	        #Prod[#i].Atascada := FALSE;
+	    END_FOR;
+	END_IF;
+	"DB_IO".S_SetaOK := NOT "DB_Mando".Seta;
+	"DB_IO".S_VariadorOK := NOT "DB_Mando".Sim_FalloVariador;
+
+	// ============================ CINTA ================================
+	IF "DB_IO".Y_Cinta AND "DB_IO".S_VariadorOK AND "DB_IO".S_SetaOK THEN
+	    #objetivo := "DB_IO".Y_VelCinta * 1000.0 / 60.0;
+	ELSE
+	    #objetivo := 0.0;
+	END_IF;
+	IF #objetivo < 0.0 THEN
+	    #objetivo := 0.0;
+	END_IF;
+	IF #VelReal < #objetivo THEN
+	    #VelReal := #VelReal + 600.0 * #dts;           // rampa de aceleracion del variador
+	    IF #VelReal > #objetivo THEN
+	        #VelReal := #objetivo;
+	    END_IF;
+	ELSIF #VelReal > #objetivo THEN
+	    IF "DB_IO".S_VariadorOK AND "DB_IO".S_SetaOK THEN
+	        #VelReal := #VelReal - 800.0 * #dts;       // rampa de deceleracion
+	    ELSE
+	        #VelReal := #VelReal - 2500.0 * #dts;      // paro de emergencia / disparo
+	    END_IF;
+	    IF #VelReal < #objetivo THEN
+	        #VelReal := #objetivo;
+	    END_IF;
+	END_IF;
+	#VelMin := #VelReal * 0.06;
+	#dx := #VelReal * #dts;
+	#Enc := #Enc + REAL_TO_LREAL(#dx);
+	IF #Enc > 1.0E8 THEN                              // 100 km: vuelve a 0 (cabe en DInt x10)
+	    #Enc := 0.0;
+	END_IF;
+	"DB_IO".S_EncCinta := LREAL_TO_DINT(#Enc * 10.0);
+
+	// ============================ GARRAFAS =============================
+	// se mueven con la cinta; ninguna adelanta a la de delante
+	#limite := 1.0E9;
+	FOR #k := 0 TO #Num - 1 DO
+	    #i := ((#Cabeza - 1 + #k) MOD 16) + 1;
+	    IF #k = 0 THEN
+	        IF "DB_Mando".Sim_SalidaBloq THEN
+	            #limite := "DB_Param".LargoCinta;
+	        ELSE
+	            #limite := 1.0E9;
+	        END_IF;
+	    ELSE
+	        #limite := #Prod[#j].X - #W;
+	    END_IF;
+	    IF NOT #Prod[#i].Atascada THEN
+	        #nuevo := #Prod[#i].X + #dx;
+	        IF #nuevo > #limite THEN
+	            #nuevo := #limite;
+	        END_IF;
+	        IF #nuevo > #Prod[#i].X THEN
+	            #Prod[#i].X := #nuevo;
+	        END_IF;
+	    END_IF;
+	    #j := #i;
+	END_FOR;
+	// la primera sale a la maquina siguiente
+	IF #Num > 0 THEN
+	    IF #Prod[#Cabeza].X - #W > "DB_Param".LargoCinta THEN
+	        #Prod[#Cabeza].Activo := FALSE;
+	        #Prod[#Cabeza].EtqLen[1] := 0.0;
+	        #Prod[#Cabeza].EtqLen[2] := 0.0;
+	        #Cabeza := (#Cabeza MOD 16) + 1;
+	        #Num := #Num - 1;
+	        #Salidas := #Salidas + 1;
+	        FOR #h := 1 TO 2 DO
+	            IF #Cab[#h].EtqProd > 0 THEN
+	                IF NOT #Prod[#Cab[#h].EtqProd].Activo THEN
+	                    #Cab[#h].EtqProd := 0;
+	                END_IF;
+	            END_IF;
+	        END_FOR;
+	    END_IF;
+	END_IF;
+	// entrada desde la linea anterior (va enclavada con la cinta)
+	IF "DB_Mando".Alimentacion AND #VelReal > 1.0 AND #Num < 16 THEN
+	    IF #Num = 0 THEN
+	        #hay := TRUE;
+	        #nuevo := "DB_Param".XEntrada + #W;
+	    ELSE
+	        #j := ((#Cabeza - 1 + #Num - 1) MOD 16) + 1;     // la ultima que entro
+	        // hueco entre la cola de la ultima y el frontal de la nueva (que entra en XEntrada)
+	        #hay := (#Prod[#j].X - #W - ("DB_Param".XEntrada + #W)) >= #HuecoSig;
+	        #nuevo := #Prod[#j].X - #W - #HuecoSig;
+	    END_IF;
+	    IF #hay THEN
+	        #i := ((#Cabeza - 1 + #Num) MOD 16) + 1;
+	        #SigId := #SigId + 1;
+	        #Prod[#i].Activo := TRUE;
+	        #Prod[#i].Id := #SigId;
+	        #Prod[#i].X := #nuevo;
+	        #Prod[#i].Atascada := FALSE;
+	        FOR #h := 1 TO 2 DO
+	            #Prod[#i].EtqOff[#h] := 0.0;
+	            #Prod[#i].EtqLen[#h] := 0.0;
+	        END_FOR;
+	        #Num := #Num + 1;
+	        #HuecoSig := "DB_Param".Hueco * (0.8 + 0.4 * "FC_Aleatorio"(Semilla := #Semilla));
+	    END_IF;
+	END_IF;
+	// atasco simulado: la garrafa que pasa por la fotocelula de entrada se engancha
+	IF "DB_Mando".Sim_Atasco THEN
+	    FOR #k := 0 TO #Num - 1 DO
+	        #i := ((#Cabeza - 1 + #k) MOD 16) + 1;
+	        IF "FC_Cubre"(Frente := #Prod[#i].X, Ancho := #W, Pos := 0.0) THEN
+	            #Prod[#i].Atascada := TRUE;
+	            "DB_Mando".Sim_Atasco := FALSE;
+	        END_IF;
+	    END_FOR;
+	END_IF;
+
+	// ============================ CABEZALES ============================
+	FOR #h := 1 TO 2 DO
+	    IF #h = 1 THEN
+	        #run := "DB_IO".Y_CabA;
+	        #v := "DB_IO".Y_VelCabA;
+	        #roto := "DB_Mando".Sim_RoturaA;
+	        #cambio := "DB_Mando".CambioBobA;
+	        #desp := "DB_Mando".Sim_DespegueA;
+	        "DB_Mando".CambioBobA := FALSE;
+	    ELSE
+	        #run := "DB_IO".Y_CabB;
+	        #v := "DB_IO".Y_VelCabB;
+	        #roto := "DB_Mando".Sim_RoturaB;
+	        #cambio := "DB_Mando".CambioBobB;
+	        #desp := "DB_Mando".Sim_DespegueB;
+	        "DB_Mando".CambioBobB := FALSE;
+	    END_IF;
+	    #pos := "DB_Param".PosCab[#h];
+
+	    // cambio de bobina: bobina llena, banda reenhebrada
+	    IF #cambio THEN
+	        #Cab[#h].Bobina := "DB_Param".EtqPorBobina;
+	        IF #h = 1 THEN
+	            "DB_Mando".Sim_RoturaA := FALSE;
+	        ELSE
+	            "DB_Mando".Sim_RoturaB := FALSE;
+	        END_IF;
+	        #roto := FALSE;
+	    END_IF;
+
+	    // avance de la banda (motor paso a paso)
+	    #adv := 0.0;
+	    IF #run AND #v > 0.0 AND #Cab[#h].Bobina > 0 AND NOT #roto THEN
+	        #adv := #v * #dts;
+	    END_IF;
+	    #prev := #Cab[#h].WebPos;
+	    #Cab[#h].WebPos := #Cab[#h].WebPos + #adv;
+	    // el sensor de hueco esta calibrado para que, al ver el hueco, la etiqueta
+	    // siguiente tenga el borde justo en la punta de la pala (Fase = 0).
+	    // Va a una entrada rapida: si el hueco pasa entero entre dos ciclos de PLC
+	    // tambien se ve (como un enclavamiento por flanco)
+	    #barrido := #adv > 0.0 AND (FLOOR(#Cab[#h].WebPos / #P) > FLOOR(#prev / #P));
+	    IF #Cab[#h].Diam > 1.0 THEN
+	        #Cab[#h].Ang := #Cab[#h].Ang + #adv / (#Cab[#h].Diam * 0.5) * 57.29578;
+	    END_IF;
+	    IF #Cab[#h].DiamReb > 1.0 THEN
+	        #Cab[#h].AngReb := #Cab[#h].AngReb + #adv / (#Cab[#h].DiamReb * 0.5) * 57.29578;
+	    END_IF;
+	    WHILE #Cab[#h].Ang >= 360.0 DO
+	        #Cab[#h].Ang := #Cab[#h].Ang - 360.0;
+	    END_WHILE;
+	    WHILE #Cab[#h].AngReb >= 360.0 DO
+	        #Cab[#h].AngReb := #Cab[#h].AngReb - 360.0;
+	    END_WHILE;
+	    IF #adv > 0.0 THEN
+	        #Cab[#h].Bailarin := #Cab[#h].Bailarin + 500.0 * #dts;
+	    ELSE
+	        #Cab[#h].Bailarin := #Cab[#h].Bailarin - 200.0 * #dts;
+	    END_IF;
+	    IF #Cab[#h].Bailarin > 100.0 THEN
+	        #Cab[#h].Bailarin := 100.0;
+	    ELSIF #Cab[#h].Bailarin < 0.0 THEN
+	        #Cab[#h].Bailarin := 0.0;
+	    END_IF;
+
+	    // que etiqueta esta en la pala
+	    IF #Cab[#h].WebPos > 1000.0 * #P THEN          // evita perder precision en Real
+	        #Cab[#h].WebPos := #Cab[#h].WebPos - 1000.0 * #P;
+	        #Cab[#h].EtqIdx := #Cab[#h].EtqIdx - 1000;
+	    END_IF;
+	    #kk := TRUNC_DINT(#Cab[#h].WebPos / #P);
+	    #Cab[#h].Fase := #Cab[#h].WebPos - DINT_TO_REAL(#kk) * #P;
+	    IF #kk <> #Cab[#h].EtqIdx THEN
+	        // termina la etiqueta anterior
+	        IF #Cab[#h].EtqDisp > 0.0 THEN
+	            IF #Cab[#h].EtqProd > 0 THEN
+	                #Prod[#Cab[#h].EtqProd].EtqLen[#h] := #L;     // ha salido entera
+	                #Cab[#h].Pegadas := #Cab[#h].Pegadas + 1;
+	            ELSE
+	                #Cab[#h].Perdidas := #Cab[#h].Perdidas + 1;   // cae al suelo
+	            END_IF;
+	        END_IF;
+	        #Cab[#h].EtqIdx := #kk;
+	        #Cab[#h].EtqProd := 0;
+	        #Cab[#h].EtqDisp := 0.0;
+	        #Cab[#h].Despega := FALSE;
+	        IF #Cab[#h].Bobina > 0 THEN
+	            #Cab[#h].Bobina := #Cab[#h].Bobina - 1;
+	        END_IF;
+	    END_IF;
+	    #d := #Cab[#h].Fase;
+	    IF #d > #L THEN
+	        #d := #L;
+	    END_IF;
+	    IF #d > #Cab[#h].EtqDisp THEN
+	        // la etiqueta sale por la pala: pega en la garrafa que tiene delante si
+	        // todavia le cabe entera (si no, el borde no llega a agarrar)
+	        IF #Cab[#h].EtqProd = 0 AND NOT #Cab[#h].Despega AND #d < #L THEN
+	            FOR #k := 0 TO #Num - 1 DO
+	                #i := ((#Cabeza - 1 + #k) MOD 16) + 1;
+	                #r := #Prod[#i].X - #pos - #d;
+	                IF #Cab[#h].EtqProd = 0 AND #Prod[#i].EtqLen[#h] = 0.0 AND #r <= #W - #L + 2.0 AND
+	                   "FC_Cubre"(Frente := #Prod[#i].X + 2.0, Ancho := #W + 4.0, Pos := #pos) THEN
+	                    // fallo simulado: con esa probabilidad la etiqueta no pega y cae
+	                    #Cab[#h].Despega := ("FC_Aleatorio"(Semilla := #Semilla) * 100.0) < #desp;
+	                    IF NOT #Cab[#h].Despega THEN
+	                        #Cab[#h].EtqProd := #i;
+	                        IF #r < 0.0 THEN
+	                            #r := 0.0;
+	                        END_IF;
+	                        #Prod[#i].EtqOff[#h] := #r;
+	                    END_IF;
+	                END_IF;
+	            END_FOR;
+	        END_IF;
+	        IF #Cab[#h].EtqProd > 0 THEN
+	            #Prod[#Cab[#h].EtqProd].EtqLen[#h] := #d;
+	        END_IF;
+	        #Cab[#h].EtqDisp := #d;
+	    END_IF;
+	    #Cab[#h].Colgando := #Cab[#h].EtqProd = 0 AND #Cab[#h].EtqDisp > 0.0;
+
+	    // diametros de las bobinas (animacion)
+	    #r := INT_TO_REAL(#Cab[#h].Bobina) / INT_TO_REAL(MAX(IN1 := "DB_Param".EtqPorBobina, IN2 := 1));
+	    IF #r > 1.0 THEN
+	        #r := 1.0;
+	    END_IF;
+	    #Cab[#h].Diam := SQRT("DB_Param".DiamNucleo * "DB_Param".DiamNucleo +
+	                          ("DB_Param".DiamMax * "DB_Param".DiamMax - "DB_Param".DiamNucleo * "DB_Param".DiamNucleo) * #r);
+	    #Cab[#h].DiamReb := SQRT("DB_Param".DiamNucleo * "DB_Param".DiamNucleo +
+	                             ("DB_Param".DiamRebMax * "DB_Param".DiamRebMax - "DB_Param".DiamNucleo * "DB_Param".DiamNucleo) * (1.0 - #r));
+
+	    // ---- sensores del cabezal
+	    // horquilla de hueco: sin banda ve "hueco" siempre; con la banda rota no ve pasar nada
+	    IF #Cab[#h].Bobina <= 0 THEN
+	        #gap := TRUE;
+	    ELSIF #roto THEN
+	        #gap := FALSE;
+	    ELSE
+	        #gap := #Cab[#h].Fase < "DB_Param".GapEtq OR #barrido;
+	    END_IF;
+	    // fotocelula de producto y sensor de verificacion
+	    #foto := FALSE;
+	    #verif := FALSE;
+	    FOR #k := 0 TO #Num - 1 DO
+	        #i := ((#Cabeza - 1 + #k) MOD 16) + 1;
+	        IF "FC_Cubre"(Frente := #Prod[#i].X, Ancho := #W, Pos := #pos - "DB_Param".DistSensor) THEN
+	            #foto := TRUE;
+	        END_IF;
+	        IF #Prod[#i].EtqLen[#h] > 0.0 THEN
+	            #x1 := #Prod[#i].X - #Prod[#i].EtqOff[#h];
+	            #x0 := #x1 - #Prod[#i].EtqLen[#h];
+	            IF (#pos + "DB_Param".DistVerif >= #x0) AND (#pos + "DB_Param".DistVerif <= #x1) THEN
+	                #verif := TRUE;
+	            END_IF;
+	        END_IF;
+	    END_FOR;
+	    IF #h = 1 THEN
+	        "DB_IO".B_GapA := #gap;
+	        "DB_IO".B_ProdA := #foto;
+	        "DB_IO".B_VerifA := #verif;
+	        "DB_IO".B_BobBajaA := #Cab[#h].Bobina <= "DB_Param".AvisoBobina;
+	    ELSE
+	        "DB_IO".B_GapB := #gap;
+	        "DB_IO".B_ProdB := #foto;
+	        "DB_IO".B_VerifB := #verif;
+	        "DB_IO".B_BobBajaB := #Cab[#h].Bobina <= "DB_Param".AvisoBobina;
+	    END_IF;
+	END_FOR;
+
+	// ============================ SENSORES DE LINEA ====================
+	"DB_IO".B_Entrada := FALSE;
+	"DB_IO".B_Salida := FALSE;
+	FOR #k := 0 TO #Num - 1 DO
+	    #i := ((#Cabeza - 1 + #k) MOD 16) + 1;
+	    IF "FC_Cubre"(Frente := #Prod[#i].X, Ancho := #W, Pos := 0.0) THEN
+	        "DB_IO".B_Entrada := TRUE;
+	    END_IF;
+	    IF "FC_Cubre"(Frente := #Prod[#i].X, Ancho := #W, Pos := "DB_Param".XSalida) THEN
+	        "DB_IO".B_Salida := TRUE;
+	    END_IF;
+	END_FOR;
+	"DB_IO".B_SalidaLlena := FALSE;
+	IF "DB_Mando".Sim_SalidaBloq AND #Num > 0 THEN
+	    "DB_IO".B_SalidaLlena := #Prod[#Cabeza].X >= "DB_Param".LargoCinta - 1.0;
+	END_IF;
+END_FUNCTION_BLOCK

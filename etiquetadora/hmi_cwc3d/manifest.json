@@ -1,0 +1,22 @@
+{
+  "guid": "{008E12F1-DE30-4430-BC79-4F4238417119}",
+  "name": "Etiquetadora3D",
+  "version": "1.0.0",
+  "description": "Vista 3D de la etiquetadora a doble cara (Three.js). Propiedades enlazadas a tags de WinCC Unified.",
+  "properties": [
+    { "name": "Enc", "type": "number", "default": 0 },
+    { "name": "Vel", "type": "number", "default": 0 },
+    { "name": "Estado", "type": "number", "default": 0 },
+    { "name": "Fallo", "type": "boolean", "default": false },
+    { "name": "DiamA", "type": "number", "default": 300 },
+    { "name": "DiamB", "type": "number", "default": 300 },
+    { "name": "DiamRebA", "type": "number", "default": 76 },
+    { "name": "DiamRebB", "type": "number", "default": 76 },
+    { "name": "AngA", "type": "number", "default": 0 },
+    { "name": "AngB", "type": "number", "default": 0 },
+    { "name": "AngRebA", "type": "number", "default": 0 },
+    { "name": "AngRebB", "type": "number", "default": 0 }
+  ],
+  "methods": [],
+  "events": []
+}

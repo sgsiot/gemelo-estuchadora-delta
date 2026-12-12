@@ -1,0 +1,53 @@
+// =====================================================================
+//  Gemelo digital - Etiquetadora a doble cara para garrafas (replica del video)
+//  01 - Tipos de datos (importar PRIMERO)
+// =====================================================================
+
+TYPE "typeProducto"
+VERSION : 0.1
+   STRUCT
+      Activo : Bool;                  // hay una garrafa en este hueco de la memoria
+      Id : DInt;                      // numero de serie de la garrafa
+      X : Real;                       // posicion del frontal (cara delantera) en mm sobre la cinta
+      Atascada : Bool;                // simulacion: se ha quedado enganchada en la guia de entrada
+      EtqOff : Array[1..2] of Real;   // 1 = lado A (operario), 2 = lado B: mm desde el frontal hasta la etiqueta
+      EtqLen : Array[1..2] of Real;   // mm de etiqueta ya pegados (0 = sin etiqueta)
+   END_STRUCT;
+END_TYPE
+
+TYPE "typeCabezal"
+VERSION : 0.1
+   STRUCT
+      WebPos : Real;                  // mm de banda que han pasado por la pala de despegue
+      Bobina : Int;                   // etiquetas que quedan en la bobina
+      Diam : Real;                    // diametro de la bobina de desenrollado (mm)
+      DiamReb : Real;                 // diametro de la bobina de rebobinado del soporte (mm)
+      Ang : Real;                     // angulo de la bobina 0..360 (animacion)
+      AngReb : Real;                  // angulo del rebobinador 0..360 (animacion)
+      Fase : Real;                    // WebPos MOD paso de etiqueta (para dibujar la banda)
+      EtqIdx : DInt;                  // etiqueta que esta saliendo por la pala
+      EtqProd : Int;                  // hueco de la garrafa que la recibe (0 = ninguna)
+      EtqDisp : Real;                 // mm de la etiqueta actual que han salido por la pala
+      Colgando : Bool;                // etiqueta asomando por la pala sin garrafa delante
+      Despega : Bool;                 // la etiqueta actual no va a pegar (fallo simulado)
+      Bailarin : Real;                // 0..100 posicion del brazo bailarin (animacion)
+      Perdidas : DInt;                // etiquetas que han caido al suelo
+      Pegadas : DInt;                 // etiquetas pegadas en garrafa
+   END_STRUCT;
+END_TYPE
+
+TYPE "typeFormato"
+VERSION : 0.1
+   STRUCT
+      Nombre : String[24];
+      Ancho : Real;                   // mm en el sentido de avance
+      Fondo : Real;                   // mm transversal a la cinta
+      Alto : Real;                    // mm
+      LargoEtq : Real;                // mm
+      AltoEtq : Real;                 // mm
+      GapEtq : Real;                  // mm de hueco entre etiquetas en la banda
+      PosEtq : Real;                  // mm desde el frontal de la garrafa hasta la etiqueta
+      VelCinta : Real;                // m/min
+      Hueco : Real;                   // mm entre garrafas a la entrada
+   END_STRUCT;
+END_TYPE

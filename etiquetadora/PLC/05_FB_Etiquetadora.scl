@@ -1,0 +1,528 @@
+// =====================================================================
+//  05 - Control de la etiquetadora (solo usa DB_IO, DB_Mando y DB_Param)
+//
+//   FB_Cabezal : un cabezal de etiquetado (se usa 2 veces, A y B)
+//     - la fotocelula de producto ve el frontal de la garrafa y guarda en
+//       una cola la cota de encoder a la que hay que disparar la etiqueta
+//       (distancia fotocelula-pala + posicion de la etiqueta)
+//     - al llegar a esa cota el motor saca la banda "engranado" al encoder
+//       de la cinta (+ ajuste %) hasta que el sensor de horquilla ve el hueco.
+//       Si la cinta para, la banda para con ella y la etiqueta termina al
+//       volver a arrancar
+//     - mas de 1,6 pasos de etiqueta sin hueco: banda rota; sin material
+//       (hueco continuo): bobina agotada
+//     - el sensor de verificacion comprueba cada garrafa en el centro de
+//       su etiqueta
+//   FB_Etiquetadora : modos, marcha/paro, cinta, fallos, avisos,
+//     contadores, formatos y baliza
+// =====================================================================
+
+FUNCTION_BLOCK "FB_Cabezal"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Hab : Bool;               // cabezal habilitado
+      Auto : Bool;              // modo automatico
+      Manual : Bool;            // modo manual
+      Avance : Bool;            // pulso: sacar una etiqueta en manual
+      Enc : DInt;               // encoder de la cinta (0,1 mm)
+      DEnc : Real;              // mm que ha avanzado la cinta en este ciclo
+      VelCinta : Real;          // velocidad instantanea de la cinta (mm/s, encoder sin filtrar)
+      DtMs : Real;              // ms simulados de este ciclo
+      BProd : Bool;             // fotocelula de producto
+      BGap : Bool;              // sensor de hueco (TRUE = hueco)
+      BVerif : Bool;            // sensor de etiqueta despues del cepillo
+      Dist : Real;              // fotocelula -> pala (mm)
+      DistVerif : Real;         // pala -> sensor de verificacion (mm)
+      Pos : Real;               // frontal de la garrafa -> etiqueta (mm)
+      Largo : Real;             // largo de etiqueta (mm)
+      Paso : Real;              // largo + hueco (mm)
+      Ajuste : Real;            // % de velocidad de banda sobre la cinta
+      VelManual : Real;         // mm/s en avance manual
+      Reset : Bool;
+      ResetCont : Bool;         // pone a cero los contadores
+      PararSiFalta : Bool;
+   END_VAR
+   VAR_OUTPUT
+      Run : Bool;               // marcha del motor de banda
+      Vel : Real;               // consigna de velocidad de banda (mm/s)
+      FalloSinEtq : Bool;       // bobina agotada / sin material
+      FalloRotura : Bool;       // banda rota o sensor de hueco sin ver hueco
+      FalloFalta : Bool;        // ha salido una garrafa sin etiqueta
+      Estado : Int;             // 0 espera, 1 etiquetando, 2 avance manual, 3 deshabilitado, 9 fallo
+      Cola : Int;               // garrafas detectadas pendientes de etiqueta
+      Aplicadas : DInt;         // etiquetas sacadas en automatico
+      Faltas : DInt;            // garrafas sin etiqueta en verificacion
+      Saltadas : DInt;          // disparos perdidos (cabezal ocupado o maquina parando)
+   END_VAR
+   VAR
+      Disparo : Array[0..7] of DInt;   // cota de encoder de arranque de cada etiqueta
+      NDisp : Int;
+      Verif : Array[0..7] of DInt;     // cota de encoder de verificacion
+      Exenta : Array[0..7] of Bool;    // garrafa afectada por un fallo ya avisado: cuenta, pero no para
+      FalloAnt : Bool;
+      NVer : Int;
+      Marcha : Bool;
+      EnManual : Bool;
+      Recorrido : Real;         // mm de banda sacados en la etiqueta actual
+      VioEtq : Bool;            // el sensor de hueco ha visto material en esta etiqueta
+      ProdAnt : Bool;
+      GapAnt : Bool;
+      AvanceAnt : Bool;
+      Verificadas : DInt;
+      UltimaOK : Bool;
+      UltimoRecorrido : Real;   // mm de la ultima etiqueta (diagnostico)
+   END_VAR
+   VAR_TEMP
+      n : Int;
+      fallo : Bool;
+      sinParo : Bool;
+   END_VAR
+
+BEGIN
+	IF #Reset THEN
+	    #FalloSinEtq := FALSE;
+	    #FalloRotura := FALSE;
+	    #FalloFalta := FALSE;
+	END_IF;
+	#fallo := #FalloSinEtq OR #FalloRotura OR #FalloFalta;
+	// al saltar un fallo del cabezal, las garrafas que ya estaban en cola saldran sin
+	// etiqueta: se cuentan como faltas en la verificacion pero no vuelven a parar la maquina
+	IF (#FalloSinEtq OR #FalloRotura) AND NOT #FalloAnt THEN
+	    FOR #n := 0 TO 7 DO
+	        #Exenta[#n] := TRUE;
+	    END_FOR;
+	END_IF;
+	#FalloAnt := #FalloSinEtq OR #FalloRotura;
+
+	// ---- deteccion del frontal de la garrafa
+	IF NOT #Auto OR NOT #Hab THEN
+	    #NDisp := 0;
+	    #NVer := 0;
+	ELSIF #BProd AND NOT #ProdAnt THEN
+	    IF #NDisp < 8 THEN
+	        #Disparo[#NDisp] := #Enc + REAL_TO_DINT((#Dist + #Pos) * 10.0);
+	        #NDisp := #NDisp + 1;
+	    END_IF;
+	    IF #NVer < 8 THEN
+	        #Verif[#NVer] := #Enc + REAL_TO_DINT((#Dist + #DistVerif + #Pos + 0.5 * #Largo) * 10.0);
+	        #Exenta[#NVer] := #fallo;
+	        #NVer := #NVer + 1;
+	    END_IF;
+	END_IF;
+	#ProdAnt := #BProd;
+
+	IF #ResetCont THEN
+	    #Aplicadas := 0;
+	    #Faltas := 0;
+	    #Saltadas := 0;
+	    #Verificadas := 0;
+	END_IF;
+
+	// ---- arranque de etiqueta (cota de encoder alcanzada)
+	IF #NDisp > 0 THEN
+	    IF #Enc >= #Disparo[0] THEN
+	        FOR #n := 1 TO 7 DO
+	            #Disparo[#n - 1] := #Disparo[#n];
+	        END_FOR;
+	        #NDisp := #NDisp - 1;
+	        IF NOT #Marcha AND NOT #fallo AND #Auto THEN
+	            #Marcha := TRUE;
+	            #EnManual := FALSE;
+	            #Recorrido := 0.0;
+	            #VioEtq := FALSE;
+	        ELSE
+	            // cabezal ocupado o en fallo: la garrafa pasa sin etiqueta (lo vera la verificacion)
+	            #Saltadas := #Saltadas + 1;
+	        END_IF;
+	    END_IF;
+	END_IF;
+	IF NOT #Marcha AND NOT #fallo THEN
+	    IF #Manual AND #Avance AND NOT #AvanceAnt THEN
+	        #Marcha := TRUE;
+	        #EnManual := TRUE;
+	        #Recorrido := 0.0;
+	        #VioEtq := FALSE;
+	    END_IF;
+	END_IF;
+	#AvanceAnt := #Avance;
+	IF (#EnManual AND NOT #Manual) OR (NOT #EnManual AND NOT #Auto) THEN
+	    #Marcha := FALSE;
+	END_IF;
+
+	// ---- etiqueta en curso: la banda sigue a la cinta hasta el hueco
+	IF #Marcha THEN
+	    IF #EnManual THEN
+	        #Vel := #VelManual;
+	        #Recorrido := #Recorrido + #Vel * #DtMs / 1000.0;
+	    ELSE
+	        #Vel := #VelCinta * (1.0 + #Ajuste / 100.0);
+	        #Recorrido := #Recorrido + #DEnc * (1.0 + #Ajuste / 100.0);
+	    END_IF;
+	    IF NOT #BGap THEN
+	        #VioEtq := TRUE;
+	    END_IF;
+	    IF #BGap AND NOT #GapAnt AND #Recorrido >= 0.5 * #Largo THEN
+	        #Marcha := FALSE;
+	        #UltimoRecorrido := #Recorrido;
+	        IF NOT #EnManual THEN
+	            #Aplicadas := #Aplicadas + 1;
+	        END_IF;
+	    ELSIF #Recorrido > 1.6 * #Paso THEN
+	        #Marcha := FALSE;
+	        IF #VioEtq THEN
+	            #FalloRotura := TRUE;
+	        ELSE
+	            #FalloSinEtq := TRUE;
+	        END_IF;
+	    END_IF;
+	END_IF;
+	#GapAnt := #BGap;
+	IF NOT #Marcha THEN
+	    #Vel := 0.0;
+	END_IF;
+
+	// ---- verificacion en el centro de la etiqueta
+	IF #NVer > 0 THEN
+	    IF #Enc >= #Verif[0] THEN
+	        #sinParo := #Exenta[0];
+	        FOR #n := 1 TO 7 DO
+	            #Verif[#n - 1] := #Verif[#n];
+	            #Exenta[#n - 1] := #Exenta[#n];
+	        END_FOR;
+	        #Exenta[7] := FALSE;
+	        #NVer := #NVer - 1;
+	        #Verificadas := #Verificadas + 1;
+	        #UltimaOK := #BVerif;
+	        IF NOT #BVerif THEN
+	            #Faltas := #Faltas + 1;
+	            IF #PararSiFalta AND NOT #sinParo THEN
+	                #FalloFalta := TRUE;
+	            END_IF;
+	        END_IF;
+	    END_IF;
+	END_IF;
+
+	#Run := #Marcha;
+	#Cola := #NDisp;
+	IF #FalloSinEtq OR #FalloRotura OR #FalloFalta THEN
+	    #Estado := 9;
+	ELSIF #Marcha AND #EnManual THEN
+	    #Estado := 2;
+	ELSIF #Marcha THEN
+	    #Estado := 1;
+	ELSIF NOT #Hab THEN
+	    #Estado := 3;
+	ELSE
+	    #Estado := 0;
+	END_IF;
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK "FB_Etiquetadora"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR
+      CabA : "FB_Cabezal";
+      CabB : "FB_Cabezal";
+      EnMarcha : Bool;
+      Manual : Bool;
+      HayFallo : Bool;
+      HayAviso : Bool;
+      SalidaParo : Bool;        // cinta parada porque la maquina siguiente esta llena
+      // 0 seta, 1 variador, 2 atasco entrada, 3 A sin etiquetas, 4 A banda rota,
+      // 5 A garrafa sin etiqueta, 6 B sin etiquetas, 7 B banda rota, 8 B garrafa sin etiqueta
+      Fallo : Array[0..8] of Bool;
+      // 0 bobina A baja, 1 bobina B baja, 2 salida llena, 3 un cabezal deshabilitado
+      Aviso : Array[0..3] of Bool;
+      Estado : Int;             // 0 parada, 1 marcha, 3 manual, 4 fallo, 5 esperando salida
+      Mensaje : String[60];
+      Producidas : DInt;        // garrafas que pasan por la fotocelula de salida
+      Cadencia : Real;          // garrafas/min
+      VelMedida : Real;         // m/min (encoder)
+      VelFilt : Real;           // mm/s (encoder, filtrado)
+      Disponibilidad : Real;    // % del tiempo en marcha con la cinta moviendose
+      EtqA : DInt;
+      EtqB : DInt;
+      FaltasA : DInt;
+      FaltasB : DInt;
+      TMarcha : Real;
+      TMov : Real;
+      TEntrada : Real;
+      TSalida : Real;
+      TDesdeUltima : Real;
+      Intervalo : Real;
+      SalidaAnt : Bool;
+      EncAnt : DInt;
+      TParpadeo : Real;
+      Parpadeo : Bool;
+      TAnt : Time;
+      Inicializado : Bool;
+   END_VAR
+   VAR_TEMP
+      ahora : Time;
+      ms : Real;
+      msSim : Real;
+      f : Real;
+      dEnc : Real;
+      vInst : Real;
+      k : Int;
+      n : Int;
+      reset : Bool;
+   END_VAR
+
+BEGIN
+	// ============================ TIEMPO ===============================
+	#ahora := TIME_TCK();
+	IF NOT #Inicializado THEN
+	    #TAnt := #ahora;
+	    #EncAnt := "DB_IO".S_EncCinta;
+	    #Inicializado := TRUE;
+	END_IF;
+	#ms := DINT_TO_REAL(TIME_TO_DINT(#ahora - #TAnt));
+	#TAnt := #ahora;
+	IF #ms < 0.0 THEN
+	    #ms := 0.0;
+	ELSIF #ms > 100.0 THEN
+	    #ms := 100.0;
+	END_IF;
+	#f := "DB_Mando".FactorVel;
+	IF #f < 0.05 THEN
+	    #f := 0.05;
+	ELSIF #f > 10.0 THEN
+	    #f := 10.0;
+	END_IF;
+	#msSim := #ms * #f;
+
+	// velocidad de la cinta a partir del encoder
+	#dEnc := DINT_TO_REAL("DB_IO".S_EncCinta - #EncAnt) / 10.0;     // mm
+	#EncAnt := "DB_IO".S_EncCinta;
+	IF #dEnc < 0.0 OR #dEnc > 1000.0 THEN
+	    #dEnc := 0.0;
+	END_IF;
+	#vInst := 0.0;
+	IF #msSim > 0.0 THEN
+	    // la banda va "engranada" al encoder: sigue la velocidad instantanea de la cinta
+	    #vInst := #dEnc * 1000.0 / #msSim;
+	    #VelFilt := #VelFilt + (#vInst - #VelFilt) * MIN(IN1 := 1.0, IN2 := #msSim / 120.0);
+	END_IF;
+	IF #VelFilt < 0.5 THEN
+	    #VelFilt := 0.0;
+	END_IF;
+	#VelMedida := #VelFilt * 0.06;
+
+	// ============================ FALLOS ===============================
+	#reset := "DB_Mando".Reset;
+	IF #reset THEN
+	    FOR #k := 0 TO 8 DO
+	        #Fallo[#k] := FALSE;
+	    END_FOR;
+	END_IF;
+	#Fallo[0] := #Fallo[0] OR NOT "DB_IO".S_SetaOK;
+	#Fallo[1] := #Fallo[1] OR NOT "DB_IO".S_VariadorOK;
+	IF "DB_IO".B_Entrada AND "DB_IO".Y_Cinta AND #VelFilt > 10.0 THEN
+	    #TEntrada := #TEntrada + #msSim;
+	ELSE
+	    #TEntrada := 0.0;
+	END_IF;
+	#Fallo[2] := #Fallo[2] OR (#TEntrada > DINT_TO_REAL("DB_Param".TAtascoMs));
+
+	// ============================ MODO / MARCHA ========================
+	#Manual := "DB_Mando".ModoManual;
+	IF "DB_Mando".Marcha AND NOT #Manual AND NOT #HayFallo THEN
+	    #EnMarcha := TRUE;
+	END_IF;
+	// paro inmediato: la banda va engranada al encoder, asi que una etiqueta a
+	// medio pegar se queda quieta con la garrafa y termina al volver a arrancar
+	IF "DB_Mando".Paro THEN
+	    #EnMarcha := FALSE;
+	END_IF;
+
+	// ============================ CABEZALES ============================
+	#CabA(Hab := "DB_Mando".HabA,
+	      Auto := NOT #Manual,
+	      Manual := #Manual,
+	      Avance := "DB_Mando".AvanceA,
+	      Enc := "DB_IO".S_EncCinta,
+	      DEnc := #dEnc,
+	      VelCinta := #vInst,
+	      DtMs := #msSim,
+	      BProd := "DB_IO".B_ProdA,
+	      BGap := "DB_IO".B_GapA,
+	      BVerif := "DB_IO".B_VerifA,
+	      Dist := "DB_Param".DistSensor,
+	      DistVerif := "DB_Param".DistVerif,
+	      Pos := "DB_Param".PosEtqA,
+	      Largo := "DB_Param".LargoEtq,
+	      Paso := "DB_Param".LargoEtq + "DB_Param".GapEtq,
+	      Ajuste := "DB_Param".AjusteA,
+	      VelManual := "DB_Param".VelManual,
+	      Reset := #reset,
+	      ResetCont := "DB_Mando".ResetContadores,
+	      PararSiFalta := "DB_Mando".PararSiFalta);
+	#CabB(Hab := "DB_Mando".HabB,
+	      Auto := NOT #Manual,
+	      Manual := #Manual,
+	      Avance := "DB_Mando".AvanceB,
+	      Enc := "DB_IO".S_EncCinta,
+	      DEnc := #dEnc,
+	      VelCinta := #vInst,
+	      DtMs := #msSim,
+	      BProd := "DB_IO".B_ProdB,
+	      BGap := "DB_IO".B_GapB,
+	      BVerif := "DB_IO".B_VerifB,
+	      Dist := "DB_Param".DistSensor,
+	      DistVerif := "DB_Param".DistVerif,
+	      Pos := "DB_Param".PosEtqB,
+	      Largo := "DB_Param".LargoEtq,
+	      Paso := "DB_Param".LargoEtq + "DB_Param".GapEtq,
+	      Ajuste := "DB_Param".AjusteB,
+	      VelManual := "DB_Param".VelManual,
+	      Reset := #reset,
+	      ResetCont := "DB_Mando".ResetContadores,
+	      PararSiFalta := "DB_Mando".PararSiFalta);
+	#Fallo[3] := #CabA.FalloSinEtq;
+	#Fallo[4] := #CabA.FalloRotura;
+	#Fallo[5] := #CabA.FalloFalta;
+	#Fallo[6] := #CabB.FalloSinEtq;
+	#Fallo[7] := #CabB.FalloRotura;
+	#Fallo[8] := #CabB.FalloFalta;
+	#EtqA := #CabA.Aplicadas;
+	#EtqB := #CabB.Aplicadas;
+	#FaltasA := #CabA.Faltas;
+	#FaltasB := #CabB.Faltas;
+
+	#HayFallo := FALSE;
+	FOR #k := 0 TO 8 DO
+	    #HayFallo := #HayFallo OR #Fallo[#k];
+	END_FOR;
+	IF #HayFallo OR #Manual THEN
+	    #EnMarcha := FALSE;
+	END_IF;
+
+	// ============================ SALIDA LLENA ========================
+	IF "DB_IO".B_SalidaLlena THEN
+	    #TSalida := #TSalida + #msSim;
+	ELSE
+	    #TSalida := 0.0;
+	END_IF;
+	#SalidaParo := #TSalida > DINT_TO_REAL("DB_Param".TSalidaMs);
+
+	// ============================ CINTA ================================
+	"DB_IO".Y_Cinta := (#EnMarcha AND NOT #SalidaParo AND NOT #HayFallo)
+	                   OR (#Manual AND "DB_Mando".JogCinta AND NOT #HayFallo);
+	"DB_IO".Y_VelCinta := "DB_Param".VelCinta;
+	"DB_IO".Y_CabA := #CabA.Run;
+	"DB_IO".Y_VelCabA := #CabA.Vel;
+	"DB_IO".Y_CabB := #CabB.Run;
+	"DB_IO".Y_VelCabB := #CabB.Vel;
+
+	// ============================ AVISOS ===============================
+	#Aviso[0] := "DB_IO".B_BobBajaA AND "DB_Mando".HabA;
+	#Aviso[1] := "DB_IO".B_BobBajaB AND "DB_Mando".HabB;
+	#Aviso[2] := #SalidaParo;
+	#Aviso[3] := NOT "DB_Mando".HabA OR NOT "DB_Mando".HabB;
+	#HayAviso := #Aviso[0] OR #Aviso[1] OR #Aviso[2] OR #Aviso[3];
+
+	// ============================ CONTADORES ===========================
+	#TDesdeUltima := #TDesdeUltima + #msSim;
+	IF "DB_IO".B_Salida AND NOT #SalidaAnt THEN
+	    #Producidas := #Producidas + 1;
+	    IF #TDesdeUltima < 20000.0 THEN
+	        IF #Intervalo <= 0.0 THEN
+	            #Intervalo := #TDesdeUltima;
+	        ELSE
+	            #Intervalo := #Intervalo + (#TDesdeUltima - #Intervalo) * 0.3;
+	        END_IF;
+	    END_IF;
+	    #TDesdeUltima := 0.0;
+	END_IF;
+	#SalidaAnt := "DB_IO".B_Salida;
+	IF #Intervalo > 0.0 THEN
+	    #Cadencia := 60000.0 / MAX(IN1 := #Intervalo, IN2 := #TDesdeUltima);
+	END_IF;
+	IF #TDesdeUltima > 20000.0 THEN
+	    #Cadencia := 0.0;
+	    #Intervalo := 0.0;
+	END_IF;
+	IF #EnMarcha THEN
+	    #TMarcha := #TMarcha + #msSim;
+	    IF #VelFilt > 10.0 THEN
+	        #TMov := #TMov + #msSim;
+	    END_IF;
+	END_IF;
+	IF #TMarcha > 0.0 THEN
+	    #Disponibilidad := 100.0 * #TMov / #TMarcha;
+	END_IF;
+	IF "DB_Mando".ResetContadores THEN
+	    #Producidas := 0;
+	    #TMarcha := 0.0;
+	    #TMov := 0.0;
+	    #Disponibilidad := 0.0;
+	    #EtqA := 0;
+	    #EtqB := 0;
+	    #FaltasA := 0;
+	    #FaltasB := 0;
+	END_IF;
+
+	// ============================ FORMATO ==============================
+	IF "DB_Mando".CargarFormato AND NOT #EnMarcha THEN
+	    #n := "DB_Mando".Formato;
+	    IF #n < 1 THEN
+	        #n := 1;
+	    ELSIF #n > 3 THEN
+	        #n := 3;
+	    END_IF;
+	    "DB_Param".FormatoActivo := #n;
+	    "DB_Param".NombreFormato := "DB_Param".Formatos[#n].Nombre;
+	    "DB_Param".AnchoProd := "DB_Param".Formatos[#n].Ancho;
+	    "DB_Param".FondoProd := "DB_Param".Formatos[#n].Fondo;
+	    "DB_Param".AltoProd := "DB_Param".Formatos[#n].Alto;
+	    "DB_Param".LargoEtq := "DB_Param".Formatos[#n].LargoEtq;
+	    "DB_Param".AltoEtq := "DB_Param".Formatos[#n].AltoEtq;
+	    "DB_Param".GapEtq := "DB_Param".Formatos[#n].GapEtq;
+	    "DB_Param".PosEtqA := "DB_Param".Formatos[#n].PosEtq;
+	    "DB_Param".PosEtqB := "DB_Param".Formatos[#n].PosEtq;
+	    "DB_Param".VelCinta := "DB_Param".Formatos[#n].VelCinta;
+	    "DB_Param".Hueco := "DB_Param".Formatos[#n].Hueco;
+	END_IF;
+
+	// ============================ ESTADO / BALIZA ======================
+	#TParpadeo := #TParpadeo + #ms;
+	IF #TParpadeo >= 500.0 THEN
+	    #TParpadeo := 0.0;
+	    #Parpadeo := NOT #Parpadeo;
+	END_IF;
+	IF #HayFallo THEN
+	    #Estado := 4;
+	    #Mensaje := 'Parada por fallo: corrige la causa y pulsa Reset';
+	ELSIF #Manual THEN
+	    #Estado := 3;
+	    #Mensaje := 'Modo manual';
+	ELSIF #EnMarcha AND #SalidaParo THEN
+	    #Estado := 5;
+	    #Mensaje := 'Maquina siguiente llena: cinta en espera';
+	ELSIF #EnMarcha THEN
+	    #Estado := 1;
+	    IF NOT "DB_Mando".Alimentacion THEN
+	        #Mensaje := 'En marcha: no llegan garrafas de la linea anterior';
+	    ELSE
+	        #Mensaje := 'Etiquetando en automatico';
+	    END_IF;
+	ELSE
+	    #Estado := 0;
+	    #Mensaje := 'Parada: pulsa Marcha';
+	END_IF;
+	"DB_IO".Y_LuzRoja := #HayFallo;
+	"DB_IO".Y_LuzVerde := #EnMarcha AND NOT #SalidaParo;
+	"DB_IO".Y_LuzAmbar := (#HayAviso OR #Manual OR #SalidaParo) AND #Parpadeo;
+	"DB_IO".Y_Zumbador := #HayFallo AND #Parpadeo;
+
+	// pulsos del HMI
+	"DB_Mando".Marcha := FALSE;
+	"DB_Mando".Paro := FALSE;
+	"DB_Mando".Reset := FALSE;
+	"DB_Mando".ResetContadores := FALSE;
+	"DB_Mando".CargarFormato := FALSE;
+	"DB_Mando".AvanceA := FALSE;
+	"DB_Mando".AvanceB := FALSE;
+END_FUNCTION_BLOCK

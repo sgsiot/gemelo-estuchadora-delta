@@ -1,0 +1,35 @@
+// =====================================================================
+//  03 - Funciones auxiliares
+// =====================================================================
+
+FUNCTION "FC_Aleatorio" : Real
+// Numero pseudoaleatorio 0.0 .. 1.0 (generador congruencial lineal)
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_IN_OUT
+      Semilla : DWord;
+   END_VAR
+   VAR_TEMP
+      s : UDInt;
+   END_VAR
+
+BEGIN
+	#s := DWORD_TO_UDINT(#Semilla);
+	#s := #s * UDINT#1664525 + UDINT#1013904223;
+	#Semilla := UDINT_TO_DWORD(#s);
+	#FC_Aleatorio := UDINT_TO_REAL(#s / UDINT#256) / 16777216.0;
+END_FUNCTION
+
+FUNCTION "FC_Cubre" : Bool
+// TRUE si la garrafa con el frontal en Frente y largo Ancho tapa el punto Pos
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Frente : Real;
+      Ancho : Real;
+      Pos : Real;
+   END_VAR
+
+BEGIN
+	#FC_Cubre := (#Pos <= #Frente) AND (#Pos >= #Frente - #Ancho);
+END_FUNCTION

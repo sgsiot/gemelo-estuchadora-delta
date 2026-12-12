@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Etiquetadora 3D</title>
+  <style>
+    :root { --bg: #0d1b26; --txt: #e8f1f8; --suave: #8fa6b8; --acento: #29b6f6; }
+    html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
+                 font-family: "Segoe UI", Arial, sans-serif; color: var(--txt); }
+    #wrap { position: absolute; inset: 0; cursor: grab; }
+    #wrap:active { cursor: grabbing; }
+    #wrap canvas { display: block; width: 100%; height: 100%; }
+    .hud { position: absolute; pointer-events: none; }
+    .tl { left: 24px; top: 16px; }
+    .titulo { font-size: 26px; font-weight: 600; letter-spacing: .5px; }
+    .sub { font-size: 13px; color: var(--suave); margin-top: 2px; }
+    .bl { left: 24px; bottom: 20px; display: flex; align-items: center; gap: 14px; }
+    .pill { padding: 8px 18px; border-radius: 999px; font-weight: 600; font-size: 15px;
+            background: #5f6f7c; box-shadow: 0 0 18px rgba(0,0,0,.4); }
+    .pill.verde { background: #2e7d32; box-shadow: 0 0 18px rgba(46,125,50,.6); }
+    .pill.rojo  { background: #c62828; box-shadow: 0 0 18px rgba(198,40,40,.7); }
+    .pill.ambar { background: #ef6c00; box-shadow: 0 0 18px rgba(239,108,0,.6); }
+    #vel { font-size: 18px; color: var(--acento); font-variant-numeric: tabular-nums; }
+    .br { right: 24px; bottom: 22px; font-size: 12px; color: var(--suave); }
+    .demo { position: absolute; top: 16px; right: 24px; font-size: 12px; color: #ffb74d;
+            border: 1px solid #ffb74d; border-radius: 6px; padding: 3px 8px; }
+  </style>
+</head>
+<body>
+  <div id="wrap"></div>
+  <div class="hud tl">
+    <div class="titulo">ETIQUETADORA DOBLE CARA</div>
+    <div class="sub">Vista 3D · cabezal A (operario) y cabezal B (lado opuesto)</div>
+  </div>
+  <div class="hud bl">
+    <span id="estado" class="pill">PARADA</span>
+    <span id="vel">0.0 m/min</span>
+  </div>
+  <div class="br">arrastra para girar · rueda para acercar</div>
+  <div id="modo" class="demo" style="display:none">DEMO · sin tags</div>
+
+  <script src="js/three.min.js"></script>
+  <script src="js/webcc.min.js" onerror="window.__sinWebCC = true"></script>
+  <script src="js/etiq3d.js"></script>
+</body>
+</html>
